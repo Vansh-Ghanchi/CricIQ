@@ -421,7 +421,7 @@ with tab1:
     # Exact Venue Match Result Breakdown (merged across historical renames)
     v_total, bat_first_won, chase_won, v_ties, v_no_result, n_decided, pm_v_chase = venue_chase_breakdown(all_matches_df, pm_venue)
 
-    st.markdown(f"#### 🏟️ {pm_venue} — Match Result Breakdown")
+    st.markdown(f"#### 🏟️ {pm_venue} — Match Result Breakdown (2008–2026)")
     r_v1, r_v2, r_v3, r_v4, r_v5, r_v6 = st.columns(6)
     r_v1.metric("Total Matches", f"{v_total}")
     r_v2.metric("Batting 1st Won", f"{bat_first_won}")
@@ -478,7 +478,7 @@ with tab1:
     ps_venue = get_venue_pace_spin_split(engine, pm_venue)
     era_o1 = get_venue_era_and_over1_split(engine, pm_venue)
     if len(ps_venue) > 0:
-        st.markdown("**Pace vs. Spin Wicket Distribution (Verified Bowlers, 70.7% IPL Delivery Coverage)**")
+        st.markdown("**Pace vs. Spin Wicket Distribution (2008–2026, Verified Bowlers — 70.7% Coverage)**")
         st.dataframe(ps_venue, width="stretch", hide_index=True)
 
     if len(era_o1["era_df"]) > 0 or era_o1["over1"]:
@@ -531,7 +531,7 @@ with tab1:
     ts2 = team_stats_df[team_stats_df["team_name"] == team2]
     h2h_t1 = (h2h_dd["t1_wins"] / (h2h_dd["t1_wins"] + h2h_dd["t2_wins"])) if (h2h_dd["t1_wins"] + h2h_dd["t2_wins"]) > 0 else 0.5
 
-    st.markdown(f"#### ⚔️ Head-to-Head & Team Comparison")
+    st.markdown(f"#### ⚔️ Head-to-Head & Team Comparison (All-Time 2008–2026)")
     hm1, hm2, hm3, hm4 = st.columns(4)
     hm1.metric("Overall H2H", f"{h2h_dd['t1_wins']}–{h2h_dd['t2_wins']}", delta=f"{h2h_dd['total']} total")
     hm2.metric(f"Last {h2h_dd['l5_n']} H2H", f"{h2h_dd['t1_l5']}–{h2h_dd['t2_l5']}")
@@ -633,6 +633,10 @@ with tab1:
 
     sel_xi1 = _xi_controls(xi_c1, team1, "xi1")
     sel_xi2 = _xi_controls(xi_c2, team2, "xi2")
+    if len(sel_xi1) != 11:
+        st.warning(f"⚠️ {team1} Playing XI currently has **{len(sel_xi1)}** players (standard T20 XI is 11).")
+    if len(sel_xi2) != 11:
+        st.warning(f"⚠️ {team2} Playing XI currently has **{len(sel_xi2)}** players (standard T20 XI is 11).")
 
     xi1_sum = summarize_xi(sel_xi1, bat_ratings, bowl_ratings)
     xi2_sum = summarize_xi(sel_xi2, bat_ratings, bowl_ratings)
@@ -795,7 +799,7 @@ with tab2:
         )
 
     st.divider()
-    st.markdown("#### 📊 Player Phase & Clutch Profile (League vs. Playoffs)")
+    st.markdown("#### 📊 Player Phase & Clutch Profile (All-Time IPL 2008–2026)")
     i1_filter_team = st.checkbox(f"Filter to {i1_team} players only", value=True, key="i1_filter_team")
     if i1_filter_team:
         i1_p_opts, i1_p_map = _get_team_scoped_players(i1_team, role_kind="all", use_2027=True)
@@ -911,6 +915,7 @@ with tab3:
     open_wp = float(chase_model.predict_proba(ib_feat)[0][1])
 
     st.markdown("#### 🔮 Opening 2nd-Innings Win Probability")
+    st.caption("*Scored against the 2008–2026 calibrated baseline; modern 2023–26 Impact-Sub chases win more often from trailing positions (see Tab 6 Calibration Curve).*")
     st.subheader(f"{ib_ch} (Chasing): {open_wp*100:.1f}%")
     st.progress(open_wp)
     st.subheader(f"{ib_def} (Defending): {(1 - open_wp)*100:.1f}%")
@@ -1024,7 +1029,7 @@ with tab4:
     if len(striker_hits) > 0:
         striker_row = striker_hits.iloc[0]
         st.info(
-            f"🎯 **{striker_disp} ({batting_team}) IPL Chase Record:** **{int(striker_row['runs']):,} runs** | "
+            f"🎯 **{striker_disp} ({batting_team}) IPL Chase Record (2008–2026):** **{int(striker_row['runs']):,} runs** | "
             f"SR: **{striker_row['sr']}** ({int(striker_row['balls']):,} legal balls)"
         )
     else:
@@ -1035,7 +1040,7 @@ with tab4:
     if len(death_row) > 0:
         dr = death_row.iloc[0]
         st.caption(
-            f"🔥 **Death-Overs Finisher Profile (Overs 16–20):** **{int(dr['Runs'])} runs** off **{int(dr['Balls'])} balls** | "
+            f"🔥 **Death-Overs Finisher Profile (Overs 16–20, 2008–2026):** **{int(dr['Runs'])} runs** off **{int(dr['Balls'])} balls** | "
             f"SR: **{dr['SR']}** | 4s/6s: **{int(dr['4s'])}/{int(dr['6s'])}** | Dot %: **{dr['Dot %']}%**"
         )
 
@@ -1044,7 +1049,7 @@ with tab4:
     b_tag = f" • {bmeta['bowling_type']} ({bmeta['bowling_style']})" if bmeta else ""
     if mu:
         st.warning(
-            f"🥊 **Matchup ({striker_disp} vs {bowler_disp}{b_tag}):** **{mu['runs']} runs** off **{mu['balls']} balls** | "
+            f"🥊 **Matchup ({striker_disp} vs {bowler_disp}{b_tag}, 2008–2026):** **{mu['runs']} runs** off **{mu['balls']} balls** | "
             f"Dismissals: **{mu['dismissals']}** | SR: **{mu['sr']}** | Dot %: **{mu['dot_pct']}%** | "
             f"4s/6s: **{mu['fours']}/{mu['sixes']}**"
         )
@@ -1397,7 +1402,7 @@ with tab6:
     if len(log_df) > 0:
         st.dataframe(log_df, width="stretch", hide_index=True)
     else:
-        st.caption("No predictions logged yet. Run a prediction in Tabs 1–4 and click **Log Prediction** to start tracking live accuracy.")
+        st.caption("No predictions logged yet. Run a prediction in **Tabs 1, 2, 3, or 4** — every forecast auto-saves to PostgreSQL & Power BI!")
 
     st.divider()
     st.markdown("#### 🧠 Global Model Feature Drivers (Standardized Weights)")
@@ -1530,7 +1535,7 @@ with tab7:
     # 3. Franchise Squad Explorer
     st.markdown("#### 🧩 Franchise Squad Explorer (249 Players)")
     exp_team = st.selectbox("Select Franchise", active_2027_teams, key="sq27_team")
-    t_sq = squads_2027_df[squads_2027_df["team_name"] == exp_team].copy()
+    t_sq = eff_squads[eff_squads["team_name"] == exp_team].copy()
     t_sq["Bat Rating"] = t_sq["db_player_name"].map(lambda k: bat_ratings.get(k, 0.0) if pd.notna(k) else 0.0)
     t_sq["Bowl Rating"] = t_sq["db_player_name"].map(lambda k: bowl_ratings.get(k, 0.0) if pd.notna(k) else 0.0)
     t_sq["Status"] = t_sq.apply(
@@ -1603,7 +1608,8 @@ with tab8:
             .interactive()
         )
         st.altair_chart(b_scatter, width="stretch")
-        st.dataframe(b_view.head(30), width="stretch", hide_index=True)
+        show_all_b = st.checkbox(f"Show all {len(b_view)} qualifying batters", value=False, key="sc_all_b")
+        st.dataframe(b_view if show_all_b else b_view.head(30), width="stretch", hide_index=True)
     else:
         st.info("No batters meet the selected ball threshold.")
 
@@ -1637,7 +1643,8 @@ with tab8:
                 .interactive()
             )
             st.altair_chart(bw_scatter, width="stretch")
-            st.dataframe(bw_view.head(30), width="stretch", hide_index=True)
+            show_all_bw = st.checkbox(f"Show all {len(bw_view)} qualifying bowlers", value=False, key="sc_all_bw")
+            st.dataframe(bw_view if show_all_bw else bw_view.head(30), width="stretch", hide_index=True)
     else:
         st.info("No bowlers meet the selected ball threshold.")
 
@@ -1647,7 +1654,7 @@ with tab8:
     dos_staff = staff_2027_df[staff_2027_df["team_name"] == dos_team].iloc[0].to_dict() if dos_team in active_2027_teams else None
     dos_xi = pick_best_available_xi(squads_2027_df, dos_team, bat_ratings, bowl_ratings)
     dos_db_keys = squads_2027_df[squads_2027_df["team_name"] == dos_team]["db_player_name"].dropna().tolist()
-    dos_md = build_opposition_dossier_markdown(
+    dos_md = f"*Scouting Window: **{sc_era[0]}** | Min Threshold: **{sc_min_balls}** balls*\n\n" + build_opposition_dossier_markdown(
         team_name=dos_team,
         staff_row=dos_staff,
         best_xi=dos_xi,

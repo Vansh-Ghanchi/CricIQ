@@ -574,7 +574,8 @@ def get_match_replay(engine, all_matches: pd.DataFrame, match_id: int, chase_mod
 
         wp_df = c[[
             "ball_seq", "innings", "over_num", "ball_num", "over_ball",
-            "batting_team", "batter", "bowler", "runs_total", "is_wicket",
+            "batting_team", "batter", "bowler", "runs_batter", "runs_extras",
+            "runs_total", "extras_type", "is_wicket", "wicket_kind",
             "chaser_wp_pct", "delta_wp_pct", "current_score", "wickets_fallen",
         ]].copy()
 

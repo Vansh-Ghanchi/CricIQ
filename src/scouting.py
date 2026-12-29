@@ -17,11 +17,37 @@ def compute_match_wpa(wp_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
         return pd.DataFrame(), pd.DataFrame()
 
     df = wp_df.copy()
+    if "runs_batter" in df.columns:
+        bat_runs_col = "runs_batter"
+    else:
+        bat_runs_col = "runs_total"
+
+    if "extras_type" in df.columns:
+        et = df["extras_type"].fillna("")
+        df["_is_bat_ball"] = (~et.str.contains("wides")).astype(int)
+        df["_is_legal"] = (~(et.str.contains("wides") | et.str.contains("noballs"))).astype(int)
+        ext_vals = df["runs_extras"].fillna(0) if "runs_extras" in df.columns else 0
+        deduct = np.where(
+            et.isin(["byes", "legbyes"]),
+            ext_vals,
+            np.where(et.isin(["byes+noballs", "legbyes+noballs"]), np.maximum(ext_vals - 1, 0), 0),
+        )
+        df["_bowl_runs"] = df["runs_total"] - deduct
+    else:
+        df["_is_bat_ball"] = 1
+        df["_is_legal"] = 1
+        df["_bowl_runs"] = df["runs_total"]
+
+    if "wicket_kind" in df.columns:
+        df["_bowler_wkt"] = ((df["is_wicket"] == 1) & (~df["wicket_kind"].isin(_NON_BOWLER_WKTS))).astype(int)
+    else:
+        df["_bowler_wkt"] = df["is_wicket"]
+
     bat = (
         df.groupby("batter", as_index=False)
         .agg(
-            Balls=("ball_seq", "count"),
-            Runs=("runs_total", "sum"),
+            Balls=("_is_bat_ball", "sum"),
+            Runs=(bat_runs_col, "sum"),
             WPA=("delta_wp_pct", "sum"),
         )
         .sort_values("WPA", ascending=False)
@@ -33,9 +59,9 @@ def compute_match_wpa(wp_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     bowl = (
         df.groupby("bowler", as_index=False)
         .agg(
-            Balls=("ball_seq", "count"),
-            Runs=("runs_total", "sum"),
-            Wkts=("is_wicket", "sum"),
+            Balls=("_is_legal", "sum"),
+            Runs=("_bowl_runs", "sum"),
+            Wkts=("_bowler_wkt", "sum"),
             _raw_wpa=("delta_wp_pct", "sum"),
         )
     )
@@ -458,7 +484,7 @@ def compute_season_wpa(
             bt.team_name AS batting_team,
             bat.player_name AS batter,
             bowl.player_name AS bowler,
-            d.runs_batter, d.runs_total, d.is_wicket, d.extras_type
+            d.runs_batter, d.runs_extras, d.runs_total, d.is_wicket, d.wicket_kind, d.extras_type
         FROM fact_delivery d
         JOIN dim_team bt ON d.batting_team_id = bt.team_id
         JOIN dim_player bat ON d.batter_id = bat.player_id
@@ -471,6 +497,13 @@ def compute_season_wpa(
 
     et = deliv["extras_type"].fillna("")
     deliv["is_legal"] = (~(et.str.contains("wides") | et.str.contains("noballs"))).astype(int)
+    deduct = np.where(
+        et.isin(["byes", "legbyes"]),
+        deliv["runs_extras"],
+        np.where(et.isin(["byes+noballs", "legbyes+noballs"]), np.maximum(deliv["runs_extras"] - 1, 0), 0),
+    )
+    deliv["bowl_runs"] = deliv["runs_total"] - deduct
+    deliv["bowler_wkt"] = ((deliv["is_wicket"] == 1) & (~deliv["wicket_kind"].isin(_NON_BOWLER_WKTS))).astype(int)
 
     # First-innings scores (target = inn1 + 1) & team maps
     inn1_scores = deliv[deliv["innings"] == 1].groupby("match_id")["runs_total"].sum().to_dict()
@@ -576,9 +609,9 @@ def compute_season_wpa(
         big.groupby("bowler", as_index=False)
         .agg(
             Matches=("match_id", "nunique"),
-            Balls=("ball_num", "count"),
-            Runs=("runs_total", "sum"),
-            Wkts=("is_wicket", "sum"),
+            Balls=("is_legal", "sum"),
+            Runs=("bowl_runs", "sum"),
+            Wkts=("bowler_wkt", "sum"),
             _raw_wpa=("delta_wp_pct", "sum"),
         )
     )
