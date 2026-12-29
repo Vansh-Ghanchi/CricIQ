@@ -12,6 +12,7 @@ from src.analytics import (
     compute_h2h_deep_dive,
     compute_target_difficulty,
     compute_venue_deep_dive,
+    get_batter_pace_spin_split,
     get_match_catalog,
     get_match_replay,
     get_matchup,
@@ -23,7 +24,9 @@ from src.analytics import (
     get_team_rest_days,
     get_team_toss_history,
     get_venue_extras_profile,
+    get_venue_pace_spin_split,
     load_innings_summary,
+    load_player_meta_map,
     load_venue_meta_map,
 )
 from src.config import (
@@ -229,6 +232,11 @@ def load_venue_meta():
     return load_venue_meta_map(get_db_engine())
 
 
+@st.cache_data
+def load_player_meta():
+    return load_player_meta_map(get_db_engine())
+
+
 def venue_chase_breakdown(all_matches: pd.DataFrame, venue_name: str):
     v_all = all_matches[all_matches["venue_name"] == venue_name]
     v_total = len(v_all)
@@ -274,6 +282,7 @@ metrics = load_model_metrics()
 bat_ratings, bowl_ratings, team_last_xi, era_rpo = load_player_ratings()
 squads_2027_df, staff_2027_df = load_ipl_2027()
 venue_meta_map = load_venue_meta()
+player_meta_map = load_player_meta()
 active_2027_teams = staff_2027_df["team_name"].tolist() if len(staff_2027_df) > 0 else []
 
 pm_meta = metrics.get("prematch", {})
@@ -372,6 +381,11 @@ with tab1:
         st.markdown("**Avg 1st Innings Phase Scoring**")
         if len(v_deep["phase_df"]) > 0:
             st.dataframe(v_deep["phase_df"], width="stretch", hide_index=True)
+
+    ps_venue = get_venue_pace_spin_split(engine, pm_venue)
+    if len(ps_venue) > 0:
+        st.markdown("**Pace vs. Spin Wicket Distribution (Verified Bowlers, 70.7% IPL Delivery Coverage)**")
+        st.dataframe(ps_venue, width="stretch", hide_index=True)
 
     # Condition-Based Toss Decision Engine (Bat vs Bowl First)
     dew_high = weather is not None and weather.get("dew_risk") == "High"
@@ -676,9 +690,16 @@ with tab2:
             st.caption("No IPL bowling deliveries recorded.")
 
     clutch_df = get_player_playoff_vs_league(engine, prof_player)
-    if len(clutch_df) > 0:
-        st.markdown("**Clutch Record: League vs. Playoffs / Knockouts**")
-        st.dataframe(clutch_df, width="stretch", hide_index=True)
+    bat_ps_df = get_batter_pace_spin_split(engine, prof_player)
+    cp1, cp2 = st.columns(2)
+    with cp1:
+        if len(clutch_df) > 0:
+            st.markdown("**Clutch Record: League vs. Playoffs / Knockouts**")
+            st.dataframe(clutch_df, width="stretch", hide_index=True)
+    with cp2:
+        if len(bat_ps_df) > 0:
+            st.markdown("**Batting vs. Pace & Spin**")
+            st.dataframe(bat_ps_df, width="stretch", hide_index=True)
 
 # ==========================================================
 # TAB 3: INNINGS BREAK (TARGET ANALYSIS & STRATEGY)
@@ -836,14 +857,25 @@ with tab4:
         )
 
     mu = get_matchup(engine, striker, active_bowler)
+    bmeta = player_meta_map.get(active_bowler)
+    b_tag = f" • {bmeta['bowling_type']} ({bmeta['bowling_style']})" if bmeta else ""
     if mu:
         st.warning(
-            f"🥊 **Matchup ({striker} vs {active_bowler}):** **{mu['runs']} runs** off **{mu['balls']} balls** | "
+            f"🥊 **Matchup ({striker} vs {active_bowler}{b_tag}):** **{mu['runs']} runs** off **{mu['balls']} balls** | "
             f"Dismissals: **{mu['dismissals']}** | SR: **{mu['sr']}** | Dot %: **{mu['dot_pct']}%** | "
             f"4s/6s: **{mu['fours']}/{mu['sixes']}**"
         )
     else:
-        st.caption(f"No prior IPL delivery matchup between {striker} and {active_bowler}.")
+        st.caption(f"No prior IPL delivery matchup between {striker} and {active_bowler}{b_tag}.")
+    if bmeta:
+        s_ps = get_batter_pace_spin_split(engine, striker)
+        match_t = s_ps[s_ps["vs Bowling"] == bmeta["bowling_type"]] if len(s_ps) > 0 else pd.DataFrame()
+        if len(match_t) > 0:
+            sr_t = match_t.iloc[0]
+            st.caption(
+                f"🎯 **{striker} vs. all {bmeta['bowling_type']}:** **{int(sr_t['Runs'])} runs** / **{int(sr_t['Balls'])} balls** | "
+                f"Avg: **{sr_t['Avg']}** | SR: **{sr_t['SR']}** | Dot %: **{sr_t['Dot %']}%**"
+            )
 
     g_match = global_df[global_df["player_name"] == striker]
     if len(g_match) > 0:

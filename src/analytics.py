@@ -741,3 +741,87 @@ def get_venue_extras_profile(engine, canonical_venue_name: str) -> dict:
         "avg_byes": float(r["avg_byes"]),
         "avg_legbyes": float(r["avg_legbyes"]),
     }
+
+
+def load_player_meta_map(engine) -> dict[str, dict]:
+    """Load verified Pace/Spin bowling metadata keyed by dim_player.player_name."""
+    df = pd.read_sql(text("SELECT player_name, bowling_type, bowling_style FROM dim_player_meta"), engine)
+    return df.set_index("player_name").to_dict("index")
+
+
+def get_venue_pace_spin_split(engine, canonical_venue_name: str) -> pd.DataFrame:
+    """Pace vs Spin wickets, legal balls, economy, SR & wicket share at a canonical venue."""
+    df = pd.read_sql(text("""
+        SELECT
+            pm.bowling_type AS "Type",
+            COUNT(*) FILTER (
+                WHERE d.extras_type IS NULL
+                   OR (d.extras_type NOT LIKE '%wides%' AND d.extras_type NOT LIKE '%noballs%')
+            ) AS legal_balls,
+            SUM(
+                d.runs_total - CASE
+                    WHEN d.extras_type IN ('byes', 'legbyes') THEN d.runs_extras
+                    WHEN d.extras_type IN ('byes+noballs', 'legbyes+noballs') THEN GREATEST(d.runs_extras - 1, 0)
+                    ELSE 0
+                END
+            ) AS runs,
+            COALESCE(SUM(d.is_wicket) FILTER (
+                WHERE d.wicket_kind NOT IN ('run out', 'retired hurt', 'obstructing the field', 'retired out')
+                   OR d.wicket_kind IS NULL
+            ), 0) AS wkts,
+            COUNT(*) FILTER (
+                WHERE d.runs_total = 0
+                  AND (d.extras_type IS NULL OR (d.extras_type NOT LIKE '%wides%' AND d.extras_type NOT LIKE '%noballs%'))
+            ) AS dots
+        FROM fact_delivery d
+        JOIN fact_match m ON d.match_id = m.match_id
+        JOIN dim_venue v ON m.venue_id = v.venue_id
+        JOIN dim_player p ON d.bowler_id = p.player_id
+        JOIN dim_player_meta pm ON p.player_name = pm.player_name
+        WHERE d.innings IN (1, 2)
+          AND COALESCE(v.canonical_venue, v.venue_name) = :vname
+        GROUP BY pm.bowling_type
+        ORDER BY pm.bowling_type
+    """), engine, params={"vname": canonical_venue_name})
+    if len(df) > 0:
+        tot_w = float(df["wkts"].sum())
+        df["Overs"] = (df["legal_balls"] // 6).astype(str) + "." + (df["legal_balls"] % 6).astype(str)
+        df["Econ"] = (df["runs"] * 6.0 / df["legal_balls"].replace(0, np.nan)).round(2)
+        df["Bowl SR"] = (df["legal_balls"] / df["wkts"].replace(0, np.nan)).round(1)
+        df["Dot %"] = (df["dots"] * 100.0 / df["legal_balls"].replace(0, np.nan)).round(1)
+        df["Wkt Share %"] = (df["wkts"] * 100.0 / tot_w).round(1) if tot_w > 0 else 0.0
+        df = df[["Type", "Overs", "wkts", "Wkt Share %", "Econ", "Bowl SR", "Dot %"]].rename(columns={"wkts": "Wkts"})
+    return df
+
+
+def get_batter_pace_spin_split(engine, player_name: str) -> pd.DataFrame:
+    """Batter performance vs Pace vs Spin across all & Middle-Overs (7-15) regulation deliveries."""
+    df = pd.read_sql(text("""
+        SELECT
+            pm.bowling_type AS "vs Bowling",
+            SUM(d.runs_batter) AS "Runs",
+            COUNT(*) FILTER (WHERE d.extras_type IS NULL OR d.extras_type NOT LIKE '%wides%') AS "Balls",
+            COALESCE(SUM(d.is_wicket) FILTER (
+                WHERE d.player_out_id = bat.player_id
+                  AND (d.wicket_kind NOT IN ('run out', 'retired hurt', 'obstructing the field', 'retired out')
+                       OR d.wicket_kind IS NULL)
+            ), 0) AS "Outs",
+            COUNT(*) FILTER (
+                WHERE d.runs_batter = 0 AND (d.extras_type IS NULL OR d.extras_type NOT LIKE '%wides%')
+            ) AS dots,
+            COUNT(*) FILTER (WHERE d.runs_batter = 4) AS "4s",
+            COUNT(*) FILTER (WHERE d.runs_batter = 6) AS "6s"
+        FROM fact_delivery d
+        JOIN dim_player bat ON d.batter_id = bat.player_id
+        JOIN dim_player bowl ON d.bowler_id = bowl.player_id
+        JOIN dim_player_meta pm ON bowl.player_name = pm.player_name
+        WHERE d.innings IN (1, 2) AND bat.player_name = :pname
+        GROUP BY pm.bowling_type
+        ORDER BY pm.bowling_type
+    """), engine, params={"pname": player_name})
+    if len(df) > 0:
+        df["Avg"] = (df["Runs"] / df["Outs"].replace(0, np.nan)).round(1)
+        df["SR"] = (df["Runs"] * 100.0 / df["Balls"].replace(0, np.nan)).round(1)
+        df["Dot %"] = (df["dots"] * 100.0 / df["Balls"].replace(0, np.nan)).round(1)
+        df = df[["vs Bowling", "Runs", "Balls", "Outs", "Avg", "SR", "Dot %", "4s", "6s"]]
+    return df

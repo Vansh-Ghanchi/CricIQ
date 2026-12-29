@@ -31,7 +31,7 @@ def vacuum_analyze(engine) -> None:
         "dim_team", "dim_venue", "dim_player",
         "fact_match", "fact_delivery", "fact_global_t20_form",
         "fact_prediction_log", "dim_squad_2027", "dim_franchise_staff_2027",
-        "dim_venue_meta",
+        "dim_venue_meta", "dim_player_meta",
         "mv_innings_summary", "mv_player_phase_stats", "mv_global_t20_180d",
     ]
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:

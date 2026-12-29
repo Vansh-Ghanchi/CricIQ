@@ -351,7 +351,7 @@ EXPLICIT_DB_MAP = {
     "Jayant Yadav": "J Yadav",
     "Kumar Kushagra": "Kumar Kushagra",
     "Anuj Rawat": "Anuj Rawat",
-    "Manav Suthar": "M Suthar",
+    "Manav Suthar": "MJ Suthar",
     "Nishant Sindhu": "N Sindhu",
     "Anrich Nortje": "A Nortje",
     "Ben Stokes": "BA Stokes",
@@ -377,7 +377,7 @@ EXPLICIT_DB_MAP = {
     "Prashant Solanki": "PH Solanki",
     "Nicholas Pooran": "N Pooran",
     "Kuldeep Yadav": "Kuldeep Yadav",
-    "Mayank Yadav": "Mayank Yadav",
+    "Mayank Yadav": "MP Yadav",
     "Josh Inglis": "JP Inglis",
     "Abdul Samad": "Abdul Samad",
     "Ayush Badoni": "A Badoni",
@@ -391,7 +391,17 @@ EXPLICIT_DB_MAP = {
     "Akash Singh": "Akash Singh",
     "Arjun Tendulkar": "AS Tendulkar",
     "Arshin Kulkarni": "A Kulkarni",
-    "Digvesh Singh Rathi": "D Rathi",
+    "Digvesh Singh Rathi": "DS Rathi",
+    "Mayank Yadav": "MP Yadav",
+    "Manav Suthar": "MJ Suthar",
+    "Sushant Mishra": "SS Mishra",
+    "Madhav Tiwari": "M Tiwari",
+    "Praful Hinge": "PP Hinge",
+    "Rahul Kumar": None,
+    "Navpreet Singh": None,
+    "Prashant Veer": "PR Veer",
+    "Sahil Parakh": "SU Parakh",
+    "Tejasvi Dahiya": "T Dahiya",
     "Rohit Sharma": "RG Sharma",
     "Suryakumar Yadav": "SA Yadav",
     "Tilak Varma": "NT Tilak Varma",
@@ -490,30 +500,23 @@ EXPLICIT_DB_MAP = {
     "Zeeshan Ansari": "Zeeshan Ansari",
     "Auqib Dar": "Auqib Nabi",
     "Prince Yadav": "Prince Yadav",
-    "Sushant Mishra": "Sushant Mishra",
+    "Sushant Mishra": "SS Mishra",
     "Sakib Hussain": "Sakib Hussain",
     "Ashok Sharma": "Ashok Sharma",
     "Ramakrishna Ghosh": "R Ghosh",
-    "Madhav Tiwari": "Madhav Tiwari",
+    "Madhav Tiwari": "M Tiwari",
     "Tripurana Vijay": "T Vijay",
     "Abhinandan Singh": "Abhinandan Singh",
 }
 
 
 def resolve_db_name(display_name: str, db_players: set[str]) -> str | None:
+    if display_name in EXPLICIT_DB_MAP:
+        mapped = EXPLICIT_DB_MAP[display_name]
+        return mapped if (mapped and mapped in db_players) else None
     if display_name in db_players:
         return display_name
-    mapped = EXPLICIT_DB_MAP.get(display_name)
-    if mapped and mapped in db_players:
-        return mapped
-    # Fuzzy match last name + first initial fallback ONLY when unique
-    parts = display_name.split()
-    if len(parts) >= 2:
-        last = parts[-1].lower()
-        fi = parts[0][0].lower()
-        cands = [p for p in db_players if p.lower().endswith(last) and p[0].lower() == fi]
-        if len(cands) == 1:
-            return cands[0]
+    # No blind fuzzy fallback — prevents colliding uncapped buys with retired veterans
     return None
 
 
@@ -596,8 +599,8 @@ def main():
         """))
         conn.execute(text("TRUNCATE TABLE dim_squad_2027, dim_franchise_staff_2027 RESTART IDENTITY;"))
 
-    df_sq.to_sql("dim_squad_2027", engine, if_exists="append", index=False)
     df_st.to_sql("dim_franchise_staff_2027", engine, if_exists="append", index=False)
+    df_sq.to_sql("dim_squad_2027", engine, if_exists="append", index=False)
     print("\nSeeded dim_squad_2027 & dim_franchise_staff_2027 into PostgreSQL!")
 
 

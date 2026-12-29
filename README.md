@@ -88,6 +88,7 @@ python src/add_extras_type.py
 python src/etl_global_t20.py
 python src/seed_ipl_2027.py
 python src/seed_venue_meta.py
+python src/seed_player_meta.py
 python src/db_maintenance.py
 ```
 

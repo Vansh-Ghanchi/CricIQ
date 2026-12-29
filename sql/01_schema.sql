@@ -127,6 +127,12 @@ CREATE TABLE IF NOT EXISTS dim_venue_meta (
     notes VARCHAR(250)
 );
 
+CREATE TABLE IF NOT EXISTS dim_player_meta (
+    player_name VARCHAR(100) PRIMARY KEY REFERENCES dim_player(player_name) ON UPDATE CASCADE ON DELETE CASCADE,
+    bowling_type VARCHAR(10) NOT NULL CHECK (bowling_type IN ('Pace', 'Spin')),
+    bowling_style VARCHAR(50)
+);
+
 -- 7. Manual B-Tree Indexes (Fast Joins & Aggregations)
 CREATE INDEX IF NOT EXISTS idx_delivery_match ON fact_delivery(match_id);
 CREATE INDEX IF NOT EXISTS idx_delivery_batter ON fact_delivery(batter_id);
