@@ -78,3 +78,38 @@ CALCULATE(
 
 Top Title Odds % = MAX(vw_bi_latest_2027_projection[title_pct])
 Avg Projected Wins = AVERAGE(vw_bi_latest_2027_projection[proj_wins])
+
+// --- Venue Era Shift KPIs (vw_bi_venue_era_split) ---
+Avg 1st Inn (2008-22) =
+CALCULATE(
+    AVERAGE(vw_bi_venue_era_split[avg_inn1]),
+    vw_bi_venue_era_split[era] = "Pre-Impact Sub (2008-22)"
+)
+
+Avg 1st Inn (2023-26) =
+CALCULATE(
+    AVERAGE(vw_bi_venue_era_split[avg_inn1]),
+    vw_bi_venue_era_split[era] = "Impact-Sub Era (2023-26)"
+)
+
+Impact-Sub Score Lift = [Avg 1st Inn (2023-26)] - [Avg 1st Inn (2008-22)]
+
+// --- Scouting & Value Lab KPIs (vw_bi_batting_scouting & vw_bi_bowling_scouting) ---
+Top Batter RAE = MAX(vw_bi_batting_scouting[rae])
+
+Top Batter by RAE =
+CALCULATE(
+    FIRSTNONBLANK(vw_bi_batting_scouting[player_name], 1),
+    TOPN(1, vw_bi_batting_scouting, vw_bi_batting_scouting[rae], DESC)
+)
+
+Top Bowler RSB = MAX(vw_bi_bowling_scouting[rsb])
+
+Top Bowler by RSB =
+CALCULATE(
+    FIRSTNONBLANK(vw_bi_bowling_scouting[player_name], 1),
+    TOPN(1, vw_bi_bowling_scouting, vw_bi_bowling_scouting[rsb], DESC)
+)
+
+Avg Batter RAE per 100b = AVERAGE(vw_bi_batting_scouting[rae_per_100b])
+Avg Bowler RSB per Over = AVERAGE(vw_bi_bowling_scouting[rsb_per_over])
