@@ -136,7 +136,7 @@ Because ML predictions cannot execute natively inside Power BI, every action in 
 - **Model Metrics & Calibration:** `src/bi_sync.py` syncs `src/model_metrics.json` and `src/calibration_data.json` into `fact_model_metrics_bi` and `fact_calibration_bi`.
 
 ### Ready-Made Assets
-- SQL views & sync tables: [`sql/04_powerbi_views.sql`](sql/04_powerbi_views.sql) (`9` DirectQuery views: `vw_bi_matches`, `vw_bi_venue_analytics`, `vw_bi_team_performance`, `vw_bi_player_phase_stats`, `vw_bi_prediction_audit`, `vw_bi_latest_2027_projection`, `vw_bi_squads_2027`, `vw_bi_global_t20_180d`, `vw_bi_match_replay_wp`)
+- SQL views & sync tables: [`sql/04_powerbi_views.sql`](sql/04_powerbi_views.sql) (`11` DirectQuery views: `vw_bi_matches`, `vw_bi_venue_analytics`, `vw_bi_venue_era_split`, `vw_bi_team_performance`, `vw_bi_player_phase_stats`, `vw_bi_prediction_audit`, `vw_bi_latest_2027_projection`, `vw_bi_squads_2027`, `vw_bi_squad_depth_2027`, `vw_bi_global_t20_180d`, `vw_bi_match_replay_wp`)
 - Sync engine: [`src/bi_sync.py`](src/bi_sync.py)
 - Power BI setup guide: [`dashboard/POWERBI_GUIDE.md`](dashboard/POWERBI_GUIDE.md)
 - DAX measures pack: [`dashboard/criciq_powerbi_measures.dax`](dashboard/criciq_powerbi_measures.dax)

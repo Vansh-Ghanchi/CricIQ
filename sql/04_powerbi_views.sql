@@ -358,3 +358,64 @@ SELECT
     wp.saved_at
 FROM fact_match_replay_wp wp
 JOIN vw_bi_matches m ON wp.match_id = m.match_id;
+
+-- 5j. Venue Era Shift View (Pre-Impact Sub 2008-2022 vs Impact-Sub Era 2023-2026)
+CREATE OR REPLACE VIEW vw_bi_venue_era_split AS
+WITH inn_stats AS (
+    SELECT
+        m.match_id,
+        COALESCE(v.canonical_venue, v.venue_name) AS venue_name,
+        CAST(LEFT(m.season, 4) AS INT) AS season_yr,
+        d.innings,
+        SUM(d.runs_total) AS runs,
+        COUNT(*) FILTER (WHERE d.runs_batter IN (4, 6)) AS boundaries,
+        COUNT(*) FILTER (
+            WHERE d.runs_total = 0
+              AND (d.extras_type IS NULL OR (d.extras_type NOT LIKE '%wides%' AND d.extras_type NOT LIKE '%noballs%'))
+        ) AS dots,
+        COUNT(*) FILTER (
+            WHERE d.extras_type IS NULL OR (d.extras_type NOT LIKE '%wides%' AND d.extras_type NOT LIKE '%noballs%')
+        ) AS legal_balls,
+        MAX(d.batting_team_id) AS batting_team_id,
+        MAX(m.winner_id) AS winner_id,
+        MAX(m.result_type) AS result_type
+    FROM fact_delivery d
+    JOIN fact_match m ON d.match_id = m.match_id
+    JOIN dim_venue v ON m.venue_id = v.venue_id
+    WHERE d.innings IN (1, 2)
+    GROUP BY m.match_id, COALESCE(v.canonical_venue, v.venue_name), CAST(LEFT(m.season, 4) AS INT), d.innings
+)
+SELECT
+    venue_name,
+    CASE WHEN season_yr >= 2023 THEN 'Impact-Sub Era (2023-26)' ELSE 'Pre-Impact Sub (2008-22)' END AS era,
+    COUNT(DISTINCT match_id) AS matches,
+    ROUND(AVG(runs) FILTER (WHERE innings = 1 AND legal_balls >= 114)::NUMERIC, 1) AS avg_inn1,
+    ROUND(
+        100.0 * COUNT(*) FILTER (WHERE innings = 2 AND result_type IN ('runs', 'wickets') AND batting_team_id = winner_id)
+        / NULLIF(COUNT(*) FILTER (WHERE innings = 2 AND result_type IN ('runs', 'wickets')), 0),
+        1
+    ) AS chase_win_pct,
+    ROUND(100.0 * SUM(boundaries) / NULLIF(SUM(legal_balls), 0), 1) AS boundary_pct,
+    ROUND(100.0 * SUM(dots) / NULLIF(SUM(legal_balls), 0), 1) AS dot_pct
+FROM inn_stats
+GROUP BY venue_name, CASE WHEN season_yr >= 2023 THEN 'Impact-Sub Era (2023-26)' ELSE 'Pre-Impact Sub (2008-22)' END;
+
+-- 5k. IPL 2027 Squad Depth & Role Balance View
+CREATE OR REPLACE VIEW vw_bi_squad_depth_2027 AS
+SELECT
+    sq.team_name,
+    COUNT(*) AS squad_size,
+    COUNT(*) FILTER (WHERE sq.is_overseas) AS overseas_count,
+    COUNT(*) FILTER (WHERE sq.role = 'Batter') AS batters,
+    COUNT(*) FILTER (WHERE sq.role = 'WK-Batter') AS wicketkeepers,
+    COUNT(*) FILTER (WHERE sq.role = 'All-Rounder') AS all_rounders,
+    COUNT(*) FILTER (WHERE sq.role = 'Bowler') AS bowlers,
+    COUNT(*) FILTER (WHERE sq.db_player_name IS NOT NULL) AS mapped_db_players,
+    COUNT(*) FILTER (WHERE LOWER(COALESCE(sq.acquisition_type, '')) LIKE '%retain%') AS retained_count,
+    COUNT(*) FILTER (WHERE LOWER(COALESCE(sq.acquisition_type, '')) NOT LIKE '%retain%') AS auction_or_trade_count,
+    st.captain,
+    st.head_coach,
+    st.purse_remaining_cr
+FROM dim_squad_2027 sq
+JOIN dim_franchise_staff_2027 st ON sq.team_name = st.team_name
+GROUP BY sq.team_name, st.captain, st.head_coach, st.purse_remaining_cr;

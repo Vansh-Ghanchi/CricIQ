@@ -566,6 +566,20 @@ def get_match_replay(engine, all_matches: pd.DataFrame, match_id: int, chase_mod
                 "swing": round(float(bo["net_swing"]), 1),
             }
 
+    # Match dismissal-type breakdown (caught, bowled, lbw, run out, stumped, etc.)
+    w_rows = deliv[deliv["is_wicket"] == 1]
+    if len(w_rows) > 0:
+        dismissal_df = (
+            w_rows["wicket_kind"]
+            .fillna("unknown")
+            .value_counts()
+            .reset_index()
+        )
+        dismissal_df.columns = ["Dismissal", "Wkts"]
+        dismissal_df["Dismissal"] = dismissal_df["Dismissal"].str.title()
+    else:
+        dismissal_df = pd.DataFrame(columns=["Dismissal", "Wkts"])
+
     return {
         "scores": scores,
         "phase_df": pd.DataFrame(phase_rows),
@@ -575,6 +589,7 @@ def get_match_replay(engine, all_matches: pd.DataFrame, match_id: int, chase_mod
         "wp_df": wp_df,
         "turning_points": turning_points,
         "best_over": best_over,
+        "dismissal_df": dismissal_df,
     }
 
 
@@ -829,3 +844,149 @@ def get_batter_pace_spin_split(engine, player_name: str) -> pd.DataFrame:
         df["Dot %"] = (df["dots"] * 100.0 / df["Balls"].replace(0, np.nan)).round(1)
         df = df[["vs Bowling", "Runs", "Balls", "Outs", "Avg", "SR", "Dot %", "4s", "6s"]]
     return df
+
+
+def get_venue_era_and_over1_split(engine, canonical_venue_name: str) -> dict:
+    """Compare Pre-Impact Sub (2008-2022) vs Impact-Sub Era (2023-2026) + 1st-Over profile at a venue."""
+    era_sql = text("""
+        WITH inn_stats AS (
+            SELECT
+                m.match_id,
+                CAST(LEFT(m.season, 4) AS INT) AS season_yr,
+                d.innings,
+                SUM(d.runs_total) AS runs,
+                COUNT(*) FILTER (WHERE d.runs_batter IN (4, 6)) AS boundaries,
+                COUNT(*) FILTER (
+                    WHERE d.runs_total = 0
+                      AND (d.extras_type IS NULL OR (d.extras_type NOT LIKE '%wides%' AND d.extras_type NOT LIKE '%noballs%'))
+                ) AS dots,
+                COUNT(*) FILTER (
+                    WHERE d.extras_type IS NULL OR (d.extras_type NOT LIKE '%wides%' AND d.extras_type NOT LIKE '%noballs%')
+                ) AS legal_balls,
+                MAX(d.batting_team_id) AS batting_team_id,
+                MAX(m.winner_id) AS winner_id,
+                MAX(m.result_type) AS result_type
+            FROM fact_delivery d
+            JOIN fact_match m ON d.match_id = m.match_id
+            JOIN dim_venue v ON m.venue_id = v.venue_id
+            WHERE d.innings IN (1, 2)
+              AND COALESCE(v.canonical_venue, v.venue_name) = :vname
+            GROUP BY m.match_id, CAST(LEFT(m.season, 4) AS INT), d.innings
+        )
+        SELECT
+            CASE WHEN season_yr >= 2023 THEN 'Impact-Sub Era (2023–26)' ELSE 'Pre-Impact Sub (2008–22)' END AS era,
+            COUNT(DISTINCT match_id) AS matches,
+            ROUND(AVG(runs) FILTER (WHERE innings = 1 AND legal_balls >= 114)::numeric, 1) AS avg_inn1,
+            ROUND(
+                100.0 * COUNT(*) FILTER (WHERE innings = 2 AND result_type IN ('runs', 'wickets') AND batting_team_id = winner_id)
+                / NULLIF(COUNT(*) FILTER (WHERE innings = 2 AND result_type IN ('runs', 'wickets')), 0),
+                1
+            ) AS chase_win_pct,
+            ROUND(100.0 * SUM(boundaries) / NULLIF(SUM(legal_balls), 0), 1) AS boundary_pct,
+            ROUND(100.0 * SUM(dots) / NULLIF(SUM(legal_balls), 0), 1) AS dot_pct
+        FROM inn_stats
+        GROUP BY 1
+        ORDER BY 1 DESC
+    """)
+    era_df = pd.read_sql(era_sql, engine, params={"vname": canonical_venue_name})
+    if len(era_df) > 0:
+        era_df = era_df.rename(columns={
+            "era": "Era",
+            "matches": "Matches",
+            "avg_inn1": "Avg 1st Inn",
+            "chase_win_pct": "Chase Win %",
+            "boundary_pct": "Boundary %",
+            "dot_pct": "Dot %",
+        })
+
+    over1_sql = text("""
+        SELECT
+            COUNT(DISTINCT (d.match_id, d.innings)) AS inn_count,
+            ROUND(SUM(d.runs_total)::numeric / NULLIF(COUNT(DISTINCT (d.match_id, d.innings)), 0), 2) AS avg_runs,
+            ROUND(SUM(d.is_wicket)::numeric / NULLIF(COUNT(DISTINCT (d.match_id, d.innings)), 0), 2) AS avg_wkts,
+            ROUND(
+                100.0 * COUNT(*) FILTER (WHERE d.runs_batter IN (4, 6))
+                / NULLIF(COUNT(*) FILTER (WHERE d.extras_type IS NULL OR (d.extras_type NOT LIKE '%wides%' AND d.extras_type NOT LIKE '%noballs%')), 0),
+                1
+            ) AS boundary_pct,
+            ROUND(
+                100.0 * COUNT(*) FILTER (
+                    WHERE d.runs_total = 0
+                      AND (d.extras_type IS NULL OR (d.extras_type NOT LIKE '%wides%' AND d.extras_type NOT LIKE '%noballs%'))
+                )
+                / NULLIF(COUNT(*) FILTER (WHERE d.extras_type IS NULL OR (d.extras_type NOT LIKE '%wides%' AND d.extras_type NOT LIKE '%noballs%')), 0),
+                1
+            ) AS dot_pct
+        FROM fact_delivery d
+        JOIN fact_match m ON d.match_id = m.match_id
+        JOIN dim_venue v ON m.venue_id = v.venue_id
+        WHERE d.innings IN (1, 2)
+          AND d.over_num = 0
+          AND COALESCE(v.canonical_venue, v.venue_name) = :vname
+    """)
+    o1_row = pd.read_sql(over1_sql, engine, params={"vname": canonical_venue_name}).iloc[0]
+    over1 = None
+    if int(o1_row["inn_count"] or 0) > 0:
+        over1 = {
+            "inn_count": int(o1_row["inn_count"]),
+            "avg_runs": float(o1_row["avg_runs"] or 0.0),
+            "avg_wkts": float(o1_row["avg_wkts"] or 0.0),
+            "boundary_pct": float(o1_row["boundary_pct"] or 0.0),
+            "dot_pct": float(o1_row["dot_pct"] or 0.0),
+        }
+    return {"era_df": era_df, "over1": over1}
+
+
+def get_batter_dismissal_profile(engine, player_name: str) -> pd.DataFrame:
+    """Breakdown of how a batter is dismissed across all IPL regulation deliveries."""
+    df = pd.read_sql(text("""
+        SELECT
+            COALESCE(d.wicket_kind, 'unknown') AS kind,
+            COUNT(*) AS cnt
+        FROM fact_delivery d
+        JOIN dim_player p ON d.player_out_id = p.player_id
+        WHERE d.innings IN (1, 2)
+          AND d.is_wicket = 1
+          AND p.player_name = :pname
+        GROUP BY COALESCE(d.wicket_kind, 'unknown')
+        ORDER BY cnt DESC
+    """), engine, params={"pname": player_name})
+    if len(df) > 0:
+        tot = float(df["cnt"].sum())
+        df["Dismissal"] = df["kind"].str.title()
+        df["Share %"] = (df["cnt"] * 100.0 / tot).round(1) if tot > 0 else 0.0
+        df = df[["Dismissal", "cnt", "Share %"]].rename(columns={"cnt": "Count"})
+    return df
+
+
+def get_team_dismissal_mix(engine, team_name: str) -> dict:
+    """Fielding/bowling dismissal profile (caught, bowled, lbw, run out, stumped) forced by a team."""
+    df = pd.read_sql(text("""
+        SELECT
+            COUNT(DISTINCT (d.match_id, d.innings)) AS bowl_inns,
+            COUNT(*) FILTER (WHERE d.is_wicket = 1) AS total_wkts,
+            COUNT(*) FILTER (WHERE d.is_wicket = 1 AND d.wicket_kind IN ('caught', 'caught and bowled')) AS caught,
+            COUNT(*) FILTER (WHERE d.is_wicket = 1 AND d.wicket_kind = 'bowled') AS bowled,
+            COUNT(*) FILTER (WHERE d.is_wicket = 1 AND d.wicket_kind = 'lbw') AS lbw,
+            COUNT(*) FILTER (WHERE d.is_wicket = 1 AND d.wicket_kind = 'run out') AS run_out,
+            COUNT(*) FILTER (WHERE d.is_wicket = 1 AND d.wicket_kind = 'stumped') AS stumped
+        FROM fact_delivery d
+        JOIN fact_match m ON d.match_id = m.match_id
+        JOIN dim_team t1 ON m.team1_id = t1.team_id
+        JOIN dim_team t2 ON m.team2_id = t2.team_id
+        JOIN dim_team bt ON d.batting_team_id = bt.team_id
+        WHERE d.innings IN (1, 2)
+          AND (t1.team_name = :tname OR t2.team_name = :tname)
+          AND bt.team_name != :tname
+    """), engine, params={"tname": team_name}).iloc[0]
+    inns = int(df["bowl_inns"] or 0)
+    return {
+        "bowl_inns": inns,
+        "total_wkts": int(df["total_wkts"] or 0),
+        "caught": int(df["caught"] or 0),
+        "bowled": int(df["bowled"] or 0),
+        "lbw": int(df["lbw"] or 0),
+        "run_out": int(df["run_out"] or 0),
+        "stumped": int(df["stumped"] or 0),
+        "run_outs_per_10": round(float(df["run_out"] or 0) * 10.0 / inns, 2) if inns > 0 else 0.0,
+    }

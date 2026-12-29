@@ -12,17 +12,20 @@ from src.analytics import (
     compute_h2h_deep_dive,
     compute_target_difficulty,
     compute_venue_deep_dive,
+    get_batter_dismissal_profile,
     get_batter_pace_spin_split,
     get_match_catalog,
     get_match_replay,
     get_matchup,
     get_player_phase_profile,
     get_player_playoff_vs_league,
+    get_team_dismissal_mix,
     get_team_extras_summary,
     get_team_home_away_split,
     get_team_playoff_vs_league,
     get_team_rest_days,
     get_team_toss_history,
+    get_venue_era_and_over1_split,
     get_venue_extras_profile,
     get_venue_pace_spin_split,
     load_innings_summary,
@@ -52,6 +55,7 @@ from src.prediction_log import (
     resolve_prediction,
 )
 from src.season_2027 import (
+    get_2027_squad_depth_matrix,
     get_2027_team_strength_table,
     load_2027_data,
     pick_best_available_xi,
@@ -398,9 +402,28 @@ with tab1:
             st.dataframe(v_deep["phase_df"], width="stretch", hide_index=True)
 
     ps_venue = get_venue_pace_spin_split(engine, pm_venue)
+    era_o1 = get_venue_era_and_over1_split(engine, pm_venue)
     if len(ps_venue) > 0:
         st.markdown("**Pace vs. Spin Wicket Distribution (Verified Bowlers, 70.7% IPL Delivery Coverage)**")
         st.dataframe(ps_venue, width="stretch", hide_index=True)
+
+    if len(era_o1["era_df"]) > 0 or era_o1["over1"]:
+        ev1, ev2 = st.columns([1.4, 1])
+        with ev1:
+            if len(era_o1["era_df"]) > 0:
+                st.markdown("**Era Shift: Pre-Impact Sub (2008–22) vs. Impact-Sub Era (2023–26)**")
+                st.dataframe(era_o1["era_df"], width="stretch", hide_index=True)
+        with ev2:
+            if era_o1["over1"]:
+                o1 = era_o1["over1"]
+                st.markdown("**1st-Over Profile (Opening Over)**")
+                om1, om2 = st.columns(2)
+                om1.metric("Avg Runs (Ov 1)", f"{o1['avg_runs']:.2f}")
+                om2.metric("Avg Wkts (Ov 1)", f"{o1['avg_wkts']:.2f}")
+                om3, om4 = st.columns(2)
+                om3.metric("Boundary %", f"{o1['boundary_pct']:.1f}%")
+                om4.metric("Dot %", f"{o1['dot_pct']:.1f}%")
+                st.caption(f"Across {o1['inn_count']} innings at {pm_venue}")
 
     # Condition-Based Toss Decision Engine (Bat vs Bowl First)
     dew_high = weather is not None and weather.get("dew_risk") == "High"
@@ -475,9 +498,11 @@ with tab1:
     po2 = get_team_playoff_vs_league(inn_summary_df, team2)
     ex1_s = get_team_extras_summary(engine, team1)
     ex2_s = get_team_extras_summary(engine, team2)
+    dm1 = get_team_dismissal_mix(engine, team1)
+    dm2 = get_team_dismissal_mix(engine, team2)
     rd1 = get_team_rest_days(all_matches_df, team1)
     rd2 = get_team_rest_days(all_matches_df, team2)
-    with st.expander("📋 Home/Away, Playoffs, Toss Tendencies, Extras & Rest Gap"):
+    with st.expander("📋 Home/Away, Playoffs, Toss Tendencies, Extras, Fielding & Rest Gap"):
         t_df = pd.DataFrame([
             {
                 "Team": team1,
@@ -487,6 +512,8 @@ with tab1:
                 "Toss Bowl %": f"{th1['field_pct']}%",
                 "Venue Bowl %": f"{th1['venue_field_pct']}%" if th1["venue_field_pct"] is not None else "—",
                 "Avg Extras/Inn": ex1_s["avg_extras"],
+                "Run Outs / 10 Inn": dm1["run_outs_per_10"],
+                "Stumpings": dm1["stumped"],
                 "Last Match": rd1["last_date"] or "—",
             },
             {
@@ -497,6 +524,8 @@ with tab1:
                 "Toss Bowl %": f"{th2['field_pct']}%",
                 "Venue Bowl %": f"{th2['venue_field_pct']}%" if th2["venue_field_pct"] is not None else "—",
                 "Avg Extras/Inn": ex2_s["avg_extras"],
+                "Run Outs / 10 Inn": dm2["run_outs_per_10"],
+                "Stumpings": dm2["stumped"],
                 "Last Match": rd2["last_date"] or "—",
             },
         ])
@@ -711,7 +740,8 @@ with tab2:
 
     clutch_df = get_player_playoff_vs_league(engine, prof_player)
     bat_ps_df = get_batter_pace_spin_split(engine, prof_player)
-    cp1, cp2 = st.columns(2)
+    dism_df = get_batter_dismissal_profile(engine, prof_player)
+    cp1, cp2, cp3 = st.columns([1.2, 1.2, 0.8])
     with cp1:
         if len(clutch_df) > 0:
             st.markdown("**Clutch Record: League vs. Playoffs / Knockouts**")
@@ -720,6 +750,10 @@ with tab2:
         if len(bat_ps_df) > 0:
             st.markdown("**Batting vs. Pace & Spin**")
             st.dataframe(bat_ps_df, width="stretch", hide_index=True)
+    with cp3:
+        if len(dism_df) > 0:
+            st.markdown("**Dismissal Profile**")
+            st.dataframe(dism_df, width="stretch", hide_index=True)
 
 # ==========================================================
 # TAB 3: INNINGS BREAK (TARGET ANALYSIS & STRATEGY)
@@ -1077,6 +1111,28 @@ with tab5:
             st.markdown("**Top Bowlers**")
             st.dataframe(replay["top_bowlers"], width="stretch", hide_index=True)
 
+        if len(replay.get("dismissal_df", [])) > 0:
+            st.markdown("#### 🎯 Dismissal & Fielding Breakdown")
+            st.dataframe(replay["dismissal_df"], width="stretch", hide_index=True)
+
+        # Auto-compare any logged predictions matching this fixture
+        p_log_rep = load_prediction_log(engine, limit=500)
+        if len(p_log_rep) > 0:
+            match_preds = p_log_rep[
+                (
+                    ((p_log_rep["team1"] == m_sel["team1"]) & (p_log_rep["team2"] == m_sel["team2"]))
+                    | ((p_log_rep["team1"] == m_sel["team2"]) & (p_log_rep["team2"] == m_sel["team1"]))
+                )
+                & (p_log_rep["match_date"].astype(str) == str(m_sel["match_date"]))
+            ]
+            if len(match_preds) > 0:
+                st.markdown("#### 🔍 Prediction vs. Actual (Logged for This Match)")
+                st.dataframe(
+                    match_preds[["stage", "team1", "predicted_prob", "predicted_score", "actual_outcome", "is_correct"]],
+                    width="stretch",
+                    hide_index=True,
+                )
+
 # ==========================================================
 # TAB 6: PREDICTION AUDIT LOG, CALIBRATION & EXPLAINABILITY
 # ==========================================================
@@ -1230,6 +1286,11 @@ with tab7:
     st.bar_chart(sim_df.set_index("team_name")["Title %"], height=260)
     st.dataframe(sim_df, width="stretch", hide_index=True)
 
+    # 1b. Bench Strength, Role Balance & Depth Matrix (Section 1.A)
+    depth_2027_df = get_2027_squad_depth_matrix(eff_squads, staff_2027_df, bat_ratings, bowl_ratings)
+    st.markdown("#### 📊 Squad Depth, Bench Strength & Role Balance Matrix (2027)")
+    st.dataframe(depth_2027_df, width="stretch", hide_index=True)
+
     st.divider()
     # 2. All 10 Franchises — Captains, Vice-Captains & Coaching Staff
     st.markdown("#### 👔 All 10 Franchises — Captains, Leadership & Coaching Staff (2027)")
@@ -1265,9 +1326,17 @@ with tab7:
     })
     st.dataframe(disp_sq, width="stretch", hide_index=True)
 
-    best_xi = pick_best_available_xi(squads_2027_df, exp_team, bat_ratings, bowl_ratings)
+    best_xi = pick_best_available_xi(eff_squads, exp_team, bat_ratings, bowl_ratings)
     if best_xi:
+        xi_names = {p["player_name"] for p in best_xi}
         st.caption(
             f"**Projected Best Available XI ({exp_team}, max 4 OS):** "
             + ", ".join(f"{p['player_name']}{' (C)' if p['is_captain'] else ''}{' ✈' if p['is_overseas'] else ''}" for p in best_xi)
         )
+        bench_names = eff_squads[
+            (eff_squads["team_name"] == exp_team)
+            & (eff_squads["is_available"])
+            & (~eff_squads["player_name"].isin(xi_names))
+        ]["player_name"].tolist()
+        if bench_names:
+            st.caption(f"**Bench / Reserves ({len(bench_names)}):** " + ", ".join(bench_names))

@@ -135,6 +135,60 @@ def get_2027_team_strength_table(
     return pd.DataFrame(rows)
 
 
+def get_2027_squad_depth_matrix(
+    squad_df: pd.DataFrame,
+    staff_df: pd.DataFrame,
+    bat_ratings: dict,
+    bowl_ratings: dict,
+) -> pd.DataFrame:
+    """Compute franchise bench strength, role balance, overseas mix & retention/auction depth for IPL 2027."""
+    rows = []
+    purse_map = staff_df.set_index("team_name")["purse_remaining_cr"].to_dict() if len(staff_df) > 0 else {}
+    for team in sorted(squad_df["team_name"].unique().tolist()):
+        t_sq = squad_df[squad_df["team_name"] == team].copy()
+        avail = t_sq[t_sq["is_available"]].copy()
+        best_xi = pick_best_available_xi(squad_df, team, bat_ratings, bowl_ratings)
+        xi_names = {p["player_name"] for p in best_xi}
+        xi_keys = [p["db_player_name"] or p["player_name"] for p in best_xi]
+        xsum = summarize_xi(xi_keys, bat_ratings, bowl_ratings)
+
+        bench = avail[~avail["player_name"].isin(xi_names)].copy()
+        bench_scores = []
+        for _, r in bench.iterrows():
+            key = r["db_player_name"] or r["player_name"]
+            role = str(r["role"])
+            if role in ("Batter", "WK-Batter") and key in bat_ratings:
+                bench_scores.append(float(bat_ratings[key]))
+            elif role == "Bowler" and key in bowl_ratings:
+                bench_scores.append(float(bowl_ratings[key]))
+            elif role == "All-Rounder" and (key in bat_ratings or key in bowl_ratings):
+                b = float(bat_ratings.get(key, 0.0))
+                bw = float(bowl_ratings.get(key, 0.0))
+                bench_scores.append(0.5 * (b + bw))
+        bench_rating = round(float(np.mean(bench_scores)), 3) if bench_scores else 0.0
+
+        acq_lower = t_sq["acquisition_type"].fillna("").str.lower()
+        retained_cnt = int(acq_lower.str.contains("retain").sum())
+        auction_cnt = int(len(t_sq) - retained_cnt)
+
+        rows.append({
+            "Team": team,
+            "Squad": int(len(t_sq)),
+            "OS": int(t_sq["is_overseas"].sum()),
+            "Bat": int((t_sq["role"] == "Batter").sum()),
+            "WK": int((t_sq["role"] == "WK-Batter").sum()),
+            "AR": int((t_sq["role"] == "All-Rounder").sum()),
+            "Bowl": int((t_sq["role"] == "Bowler").sum()),
+            "Mapped DB": int(t_sq["db_player_name"].notna().sum()),
+            "Retained": retained_cnt,
+            "Auction/Trade": auction_cnt,
+            "XI Net": round(float(xsum["xi_net"]), 3),
+            "Bench Rating": bench_rating,
+            "Purse Left (Cr)": round(float(purse_map[team]), 2) if team in purse_map and pd.notna(purse_map[team]) else None,
+        })
+    return pd.DataFrame(rows).sort_values(["XI Net", "Bench Rating"], ascending=False).reset_index(drop=True)
+
+
 def simulate_ipl_2027_season(
     strength_df: pd.DataFrame,
     prematch_model,

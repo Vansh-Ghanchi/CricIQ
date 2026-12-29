@@ -22,6 +22,8 @@ Every ML prediction, 1st-innings projection, innings-break forecast, post-match 
    - `vw_bi_squads_2027` *(all 249 verified IPL 2027 players + staff!)*
    - `vw_bi_global_t20_180d`
    - `vw_bi_match_replay_wp` *(auto-saved ball-by-ball win-prob curves!)*
+   - `vw_bi_venue_era_split` *(Pre-Impact Sub 2008–22 vs. Impact-Sub Era 2023–26)*
+   - `vw_bi_squad_depth_2027` *(10-franchise role balance & retained vs. auction counts)*
    - `fact_model_metrics_bi`
    - `fact_calibration_bi`
 

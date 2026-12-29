@@ -13,7 +13,7 @@ from src.config import MODELS_DIR, canonical_venue, infer_chasing_winner
 from src.explainability import explain_linear_prediction, get_global_coefficients
 from src.player_ratings import summarize_xi
 from src.prediction_log import compute_log_summary
-from src.season_2027 import pick_best_available_xi
+from src.season_2027 import get_2027_squad_depth_matrix, pick_best_available_xi
 
 
 class TestCricIQCore(unittest.TestCase):
@@ -118,6 +118,26 @@ class TestCricIQCore(unittest.TestCase):
         self.assertIn("WK1", names)
         self.assertNotIn("OutStar", names)
         self.assertLessEqual(sum(1 for p in xi if p["is_overseas"]), 4)
+
+    def test_get_2027_squad_depth_matrix(self):
+        sq = pd.DataFrame([
+            {"team_name": "T", "player_name": "Cap", "db_player_name": "Cap", "role": "Batter", "is_overseas": False, "acquisition_type": "Retained", "price_cr": 18.0, "is_captain": True, "is_available": True},
+            {"team_name": "T", "player_name": "WK1", "db_player_name": "WK1", "role": "WK-Batter", "is_overseas": True, "acquisition_type": "Retained", "price_cr": 10.0, "is_captain": False, "is_available": True},
+            {"team_name": "T", "player_name": "AR1", "db_player_name": "AR1", "role": "All-Rounder", "is_overseas": False, "acquisition_type": "Auction", "price_cr": 8.0, "is_captain": False, "is_available": True},
+            *[{"team_name": "T", "player_name": f"B{i}", "db_player_name": f"B{i}", "role": "Batter" if i < 4 else "Bowler", "is_overseas": False, "acquisition_type": "Auction", "price_cr": 4.0, "is_captain": False, "is_available": True} for i in range(10)],
+        ])
+        staff = pd.DataFrame([{"team_name": "T", "purse_remaining_cr": 2.5}])
+        bat = {"Cap": 2.0, "WK1": 1.8, "AR1": 1.2, **{f"B{i}": 0.5 for i in range(4)}}
+        bowl = {"AR1": 1.0, **{f"B{i}": 1.5 for i in range(4, 10)}}
+        dm = get_2027_squad_depth_matrix(sq, staff, bat, bowl)
+        self.assertEqual(len(dm), 1)
+        r = dm.iloc[0]
+        self.assertEqual(int(r["Squad"]), 13)
+        self.assertEqual(int(r["Retained"]), 2)
+        self.assertEqual(int(r["Auction/Trade"]), 11)
+        self.assertEqual(int(r["OS"]), 1)
+        self.assertEqual(int(r["AR"]), 1)
+        self.assertAlmostEqual(float(r["Purse Left (Cr)"]), 2.5)
 
 
 if __name__ == "__main__":
