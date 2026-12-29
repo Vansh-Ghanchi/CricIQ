@@ -1,115 +1,115 @@
 // ============================================================================
-// CricIQ v2 — Power BI DAX Measures Pack
-// Paste into a blank _Measures table (Modeling -> New Measure)
+// CricIQ v2 — Power BI DAX Measures Pack (exact 'public ...' table names)
+// Paste into your _Measures table (right-click _Measures -> New measure)
 // ============================================================================
 
-// --- League & Historical KPIs (vw_bi_matches) ---
-Total Matches = COUNTROWS(vw_bi_matches)
+// --- #1–#5: League & Historical KPIs ('public vw_bi_matches') ---
+Total Matches = COUNTROWS('public vw_bi_matches')
 
 Decided Matches =
 CALCULATE(
-    COUNTROWS(vw_bi_matches),
-    vw_bi_matches[result_type] IN {"runs", "wickets"}
+    COUNTROWS('public vw_bi_matches'),
+    'public vw_bi_matches'[result_type] IN {"runs", "wickets"}
 )
 
 Super Over Ties =
-CALCULATE(COUNTROWS(vw_bi_matches), vw_bi_matches[result_type] = "tie")
+CALCULATE(COUNTROWS('public vw_bi_matches'), 'public vw_bi_matches'[result_type] = "tie")
 
 No Results =
-CALCULATE(COUNTROWS(vw_bi_matches), vw_bi_matches[result_type] = "no result")
+CALCULATE(COUNTROWS('public vw_bi_matches'), 'public vw_bi_matches'[result_type] = "no result")
 
 Regulation Chase Win % =
 DIVIDE(
-    CALCULATE(SUM(vw_bi_matches[chaser_won_reg]), vw_bi_matches[result_type] IN {"runs", "wickets"}),
+    CALCULATE(SUM('public vw_bi_matches'[chaser_won_reg]), 'public vw_bi_matches'[result_type] IN {"runs", "wickets"}),
     [Decided Matches],
     0
 ) * 100
 
-// --- Venue KPIs (vw_bi_venue_analytics) ---
-Avg 1st Innings Score = AVERAGE(vw_bi_venue_analytics[avg_inn1_score])
-Avg 2nd Innings Score = AVERAGE(vw_bi_venue_analytics[avg_inn2_score])
-Avg Spin Wicket Share % = AVERAGE(vw_bi_venue_analytics[spin_wkt_share_pct])
-
-// --- Live ML Prediction Audit KPIs (vw_bi_prediction_audit) ---
-Total Predictions Logged = COUNTROWS(vw_bi_prediction_audit)
+// --- #6–#11: Live ML Prediction Audit KPIs ('public vw_bi_prediction_audit') ---
+Total Predictions Logged = COUNTROWS('public vw_bi_prediction_audit')
 
 Resolved Predictions =
 CALCULATE(
-    COUNTROWS(vw_bi_prediction_audit),
-    NOT ISBLANK(vw_bi_prediction_audit[actual_outcome])
+    COUNTROWS('public vw_bi_prediction_audit'),
+    NOT ISBLANK('public vw_bi_prediction_audit'[actual_outcome])
 )
 
 Live Hit Rate % =
 VAR CorrectCnt =
     CALCULATE(
-        COUNTROWS(vw_bi_prediction_audit),
-        vw_bi_prediction_audit[is_correct] = TRUE()
+        COUNTROWS('public vw_bi_prediction_audit'),
+        'public vw_bi_prediction_audit'[is_correct] = TRUE()
     )
 RETURN
     DIVIDE(CorrectCnt, [Resolved Predictions], BLANK()) * 100
 
-Live Brier Score = AVERAGE(vw_bi_prediction_audit[brier_error])
-Live 1st Inn MAE = AVERAGE(vw_bi_prediction_audit[score_abs_error])
+Live Brier Score = AVERAGE('public vw_bi_prediction_audit'[brier_error])
+Live 1st Inn MAE = AVERAGE('public vw_bi_prediction_audit'[score_abs_error])
 
 Latest Pre-Match T1 Win % =
 VAR LatestID =
     CALCULATE(
-        MAX(vw_bi_prediction_audit[id]),
-        vw_bi_prediction_audit[stage] = "prematch"
+        MAX('public vw_bi_prediction_audit'[id]),
+        'public vw_bi_prediction_audit'[stage] = "prematch"
     )
 RETURN
-    CALCULATE(MAX(vw_bi_prediction_audit[team1_prob_pct]), vw_bi_prediction_audit[id] = LatestID)
+    CALCULATE(MAX('public vw_bi_prediction_audit'[team1_prob_pct]), 'public vw_bi_prediction_audit'[id] = LatestID)
 
 Latest Chase Win % =
 VAR LatestID =
     CALCULATE(
-        MAX(vw_bi_prediction_audit[id]),
-        vw_bi_prediction_audit[stage] = "chase_live"
+        MAX('public vw_bi_prediction_audit'[id]),
+        'public vw_bi_prediction_audit'[stage] = "chase_live"
     )
 RETURN
-    CALCULATE(MAX(vw_bi_prediction_audit[team1_prob_pct]), vw_bi_prediction_audit[id] = LatestID)
+    CALCULATE(MAX('public vw_bi_prediction_audit'[team1_prob_pct]), 'public vw_bi_prediction_audit'[id] = LatestID)
 
-// --- IPL 2027 Simulator KPIs (vw_bi_latest_2027_projection) ---
-Top Contender =
-CALCULATE(
-    FIRSTNONBLANK(vw_bi_latest_2027_projection[team_name], 1),
-    TOPN(1, vw_bi_latest_2027_projection, vw_bi_latest_2027_projection[title_pct], DESC)
-)
+// --- #12–#14: Venue KPIs ('public vw_bi_venue_analytics') ---
+Avg 1st Innings Score = AVERAGE('public vw_bi_venue_analytics'[avg_inn1_score])
+Avg 2nd Innings Score = AVERAGE('public vw_bi_venue_analytics'[avg_inn2_score])
+Avg Spin Wicket Share % = AVERAGE('public vw_bi_venue_analytics'[spin_wkt_share_pct])
 
-Top Title Odds % = MAX(vw_bi_latest_2027_projection[title_pct])
-Avg Projected Wins = AVERAGE(vw_bi_latest_2027_projection[proj_wins])
-
-// --- Venue Era Shift KPIs (vw_bi_venue_era_split) ---
+// --- #15–#17: Venue Era Shift KPIs ('public vw_bi_venue_era_split') ---
 Avg 1st Inn (2008-22) =
 CALCULATE(
-    AVERAGE(vw_bi_venue_era_split[avg_inn1]),
-    vw_bi_venue_era_split[era] = "Pre-Impact Sub (2008-22)"
+    AVERAGE('public vw_bi_venue_era_split'[avg_inn1]),
+    'public vw_bi_venue_era_split'[era] = "Pre-Impact Sub (2008-22)"
 )
 
 Avg 1st Inn (2023-26) =
 CALCULATE(
-    AVERAGE(vw_bi_venue_era_split[avg_inn1]),
-    vw_bi_venue_era_split[era] = "Impact-Sub Era (2023-26)"
+    AVERAGE('public vw_bi_venue_era_split'[avg_inn1]),
+    'public vw_bi_venue_era_split'[era] = "Impact-Sub Era (2023-26)"
 )
 
 Impact-Sub Score Lift = [Avg 1st Inn (2023-26)] - [Avg 1st Inn (2008-22)]
 
-// --- Scouting & Value Lab KPIs (vw_bi_batting_scouting & vw_bi_bowling_scouting) ---
-Top Batter RAE = MAX(vw_bi_batting_scouting[rae])
+// --- #18–#21: Scouting & Value Lab KPIs ('public vw_bi_batting_scouting' & 'public vw_bi_bowling_scouting') ---
+Top Batter RAE = MAX('public vw_bi_batting_scouting'[rae])
 
 Top Batter by RAE =
 CALCULATE(
-    FIRSTNONBLANK(vw_bi_batting_scouting[player_name], 1),
-    TOPN(1, vw_bi_batting_scouting, vw_bi_batting_scouting[rae], DESC)
+    FIRSTNONBLANK('public vw_bi_batting_scouting'[player_name], 1),
+    TOPN(1, 'public vw_bi_batting_scouting', 'public vw_bi_batting_scouting'[rae], DESC)
 )
 
-Top Bowler RSB = MAX(vw_bi_bowling_scouting[rsb])
+Top Bowler RSB = MAX('public vw_bi_bowling_scouting'[rsb])
 
 Top Bowler by RSB =
 CALCULATE(
-    FIRSTNONBLANK(vw_bi_bowling_scouting[player_name], 1),
-    TOPN(1, vw_bi_bowling_scouting, vw_bi_bowling_scouting[rsb], DESC)
+    FIRSTNONBLANK('public vw_bi_bowling_scouting'[player_name], 1),
+    TOPN(1, 'public vw_bi_bowling_scouting', 'public vw_bi_bowling_scouting'[rsb], DESC)
 )
 
-Avg Batter RAE per 100b = AVERAGE(vw_bi_batting_scouting[rae_per_100b])
-Avg Bowler RSB per Over = AVERAGE(vw_bi_bowling_scouting[rsb_per_over])
+Avg Batter RAE per 100b = AVERAGE('public vw_bi_batting_scouting'[rae_per_100b])
+Avg Bowler RSB per Over = AVERAGE('public vw_bi_bowling_scouting'[rsb_per_over])
+
+// --- #22–#24: IPL 2027 Simulator KPIs ('public vw_bi_latest_2027_projection') ---
+Top Contender =
+CALCULATE(
+    FIRSTNONBLANK('public vw_bi_latest_2027_projection'[team_name], 1),
+    TOPN(1, 'public vw_bi_latest_2027_projection', 'public vw_bi_latest_2027_projection'[title_pct], DESC)
+)
+
+Top Title Odds % = MAX('public vw_bi_latest_2027_projection'[title_pct])
+Avg Projected Wins = AVERAGE('public vw_bi_latest_2027_projection'[proj_wins])
