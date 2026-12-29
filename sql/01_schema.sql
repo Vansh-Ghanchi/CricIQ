@@ -85,7 +85,37 @@ CREATE TABLE IF NOT EXISTS fact_prediction_log (
     is_correct BOOLEAN
 );
 
--- 6. Manual B-Tree Indexes (Fast Joins & Aggregations)
+-- 6. IPL 2027 Auction Squads & Coaching Staff Tables
+CREATE TABLE IF NOT EXISTS dim_squad_2027 (
+    id SERIAL PRIMARY KEY,
+    team_name VARCHAR(100) NOT NULL,
+    player_name VARCHAR(100) NOT NULL,
+    db_player_name VARCHAR(100),
+    role VARCHAR(30),
+    is_overseas BOOLEAN DEFAULT FALSE,
+    acquisition_type VARCHAR(30),
+    price_cr NUMERIC(6,2),
+    is_captain BOOLEAN DEFAULT FALSE,
+    is_available BOOLEAN DEFAULT TRUE,
+    note VARCHAR(120),
+    UNIQUE (team_name, player_name)
+);
+
+CREATE TABLE IF NOT EXISTS dim_franchise_staff_2027 (
+    team_name VARCHAR(100) PRIMARY KEY,
+    captain VARCHAR(100),
+    vc_note VARCHAR(150),
+    head_coach VARCHAR(100),
+    batting_coach VARCHAR(150),
+    bowling_coach VARCHAR(150),
+    fielding_coach VARCHAR(100),
+    mentor VARCHAR(120),
+    purse_remaining_cr NUMERIC(6,2),
+    squad_size INT,
+    overseas_count INT
+);
+
+-- 7. Manual B-Tree Indexes (Fast Joins & Aggregations)
 CREATE INDEX IF NOT EXISTS idx_delivery_match ON fact_delivery(match_id);
 CREATE INDEX IF NOT EXISTS idx_delivery_batter ON fact_delivery(batter_id);
 CREATE INDEX IF NOT EXISTS idx_delivery_bowler ON fact_delivery(bowler_id);

@@ -1,6 +1,6 @@
 # 🏏 CricIQ v2 — Full-Lifecycle IPL Match Intelligence & Prediction Platform
 
-An end-to-end cricket analytics and machine learning platform built on a **PostgreSQL Star Schema (`295,557` regulation deliveries; `295,732` total incl. Super Overs)**, featuring **official T20 legal-ball domain rules**, **historical stadium canonicalization**, **live weather/dew/wind/cloud/pressure/UV integration**, **exact linear model explainability**, a **persistent prediction audit log**, and **three match-grouped ML models** covering the full 6-tab match lifecycle (`Pre-Match & Toss` → `1st Innings` → `Innings Break` → `2nd Innings Chase` → `Post-Match Replay` → `Audit & Explainability`).
+An end-to-end cricket analytics and machine learning platform built on a **PostgreSQL Star Schema (`295,557` regulation deliveries; `295,732` total incl. Super Overs)**, featuring **official T20 legal-ball domain rules**, **historical stadium canonicalization**, **live weather/dew/wind/cloud/pressure/UV integration**, **exact linear model explainability**, a **persistent prediction audit log**, **verified IPL 2027 auction squads/captains/coaching staff (`249` players post-Dec 16, 2026 Goa mini-auction)**, and a **7-tab match lifecycle & IPL 2027 simulator** (`Pre-Match & Toss` → `1st Innings` → `Innings Break` → `2nd Innings Chase` → `Post-Match Replay` → `Audit & Explainability` → `IPL 2027 Hub`).
 
 ---
 

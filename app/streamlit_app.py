@@ -16,6 +16,9 @@ from src.analytics import (
     get_match_replay,
     get_matchup,
     get_player_phase_profile,
+    get_team_extras_summary,
+    get_team_rest_days,
+    get_team_toss_history,
     load_innings_summary,
 )
 from src.config import (
@@ -33,6 +36,12 @@ from src.prediction_log import (
     load_prediction_log,
     log_prediction,
     resolve_prediction,
+)
+from src.season_2027 import (
+    get_2027_team_strength_table,
+    load_2027_data,
+    pick_best_available_xi,
+    simulate_ipl_2027_season,
 )
 from src.weather_api import get_live_weather
 
@@ -214,6 +223,11 @@ def load_player_ratings():
     return get_current_player_ratings_and_xis(get_db_engine())
 
 
+@st.cache_data
+def load_ipl_2027():
+    return load_2027_data(get_db_engine())
+
+
 def venue_chase_breakdown(all_matches: pd.DataFrame, venue_name: str):
     v_all = all_matches[all_matches["venue_name"] == venue_name]
     v_total = len(v_all)
@@ -257,6 +271,8 @@ metrics = load_model_metrics()
     players_df, global_df, team_elo,
 ) = load_db_data()
 bat_ratings, bowl_ratings, team_last_xi, era_rpo = load_player_ratings()
+squads_2027_df, staff_2027_df = load_ipl_2027()
+active_2027_teams = staff_2027_df["team_name"].tolist() if len(staff_2027_df) > 0 else []
 
 pm_meta = metrics.get("prematch", {})
 i1_meta = metrics.get("innings1", {})
@@ -270,15 +286,16 @@ i1_mae_lbl = f"{i1_mae:.2f} CV MAE" if "cv_time_mae" in i1_meta else (f"{i1_mae:
 ch_auc_lbl = f"{ch_meta['cv_time_roc_auc']:.4f} CV AUC" if "cv_time_roc_auc" in ch_meta else (f"{ch_meta['roc_auc']:.4f} AUC" if "roc_auc" in ch_meta else "Live Chase")
 
 st.title("🏏 CricIQ v2: Complete IPL Match Lifecycle Platform")
-st.caption("Pre-Match & Toss → 1st Innings → Innings Break → 2nd Innings Live Chase → Post-Match Replay → Audit & Explainability")
+st.caption("Pre-Match & Toss → 1st Innings → Innings Break → 2nd Innings Live Chase → Post-Match Replay → Audit & Explainability → IPL 2027 Hub")
 
-tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
+tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
     "1️⃣ Pre-Match & Toss",
     f"2️⃣ 1st Innings ({i1_mae_lbl})",
     "3️⃣ Innings Break",
     f"4️⃣ 2nd Innings Chase ({ch_auc_lbl})",
     "5️⃣ Post-Match Replay",
     "6️⃣ Audit & Explainability",
+    "7️⃣ IPL 2027 Hub",
 ])
 
 # ==========================================================
@@ -406,15 +423,63 @@ with tab1:
     })
     st.dataframe(comp_df, width="stretch", hide_index=True)
 
+    # Toss Tendency, Extras Discipline & Rest Days (DB-backed)
+    th1 = get_team_toss_history(all_matches_df, team1, pm_venue)
+    th2 = get_team_toss_history(all_matches_df, team2, pm_venue)
+    ex1_s = get_team_extras_summary(engine, team1)
+    ex2_s = get_team_extras_summary(engine, team2)
+    rd1 = get_team_rest_days(all_matches_df, team1)
+    rd2 = get_team_rest_days(all_matches_df, team2)
+    with st.expander("📋 Toss Tendencies, Bowling Extras & Last Match Gap"):
+        t_df = pd.DataFrame([
+            {
+                "Team": team1,
+                "Toss Win %": f"{th1['toss_win_pct']}%",
+                "Bowl First %": f"{th1['field_pct']}%",
+                "At Venue Bowl %": f"{th1['venue_field_pct']}%" if th1["venue_field_pct"] is not None else "—",
+                "Avg Extras/Inn": ex1_s["avg_extras"],
+                "Avg Wides/Inn": ex1_s["avg_wides"],
+                "Last Match": rd1["last_date"] or "—",
+            },
+            {
+                "Team": team2,
+                "Toss Win %": f"{th2['toss_win_pct']}%",
+                "Bowl First %": f"{th2['field_pct']}%",
+                "At Venue Bowl %": f"{th2['venue_field_pct']}%" if th2["venue_field_pct"] is not None else "—",
+                "Avg Extras/Inn": ex2_s["avg_extras"],
+                "Avg Wides/Inn": ex2_s["avg_wides"],
+                "Last Match": rd2["last_date"] or "—",
+            },
+        ])
+        st.dataframe(t_df, width="stretch", hide_index=True)
+
     st.divider()
+    use_2027 = st.checkbox(
+        "Use Verified IPL 2027 Auction Squads (Dec 2026) & Best Available XI",
+        value=True,
+        key="use_2027_sq",
+    )
     st.markdown(f"#### 👥 Playing XI Strength (Era-Adjusted vs {era_rpo} RPO)")
     xi_c1, xi_c2 = st.columns(2)
-    def_xi1 = [p for p in team_last_xi.get(team1, []) if p in all_players]
-    def_xi2 = [p for p in team_last_xi.get(team2, []) if p in all_players]
-    with xi_c1:
-        sel_xi1 = st.multiselect(f"{team1} Playing XI", all_players, default=def_xi1, key=f"xi1_{team1}")
-    with xi_c2:
-        sel_xi2 = st.multiselect(f"{team2} Playing XI", all_players, default=def_xi2, key=f"xi2_{team2}")
+
+    def _xi_controls(col, tname: str, key_tag: str):
+        with col:
+            if use_2027 and tname in active_2027_teams:
+                st_row = staff_2027_df[staff_2027_df["team_name"] == tname].iloc[0]
+                st.caption(f"👑 **{st_row['captain']} (C)** | Coach: **{st_row['head_coach']}** | Mentor: **{st_row['mentor']}**")
+                sq = squads_2027_df[(squads_2027_df["team_name"] == tname) & (squads_2027_df["is_available"])]
+                opts = sq["player_name"].tolist()
+                best_xi = pick_best_available_xi(squads_2027_df, tname, bat_ratings, bowl_ratings)
+                def_names = [p["player_name"] for p in best_xi if p["player_name"] in opts]
+                sel = st.multiselect(f"{tname} Playing XI (2027 Squad)", opts, default=def_names, key=f"{key_tag}_27_{tname}")
+                name_to_db = sq.set_index("player_name")["db_player_name"].to_dict()
+                db_keys = [name_to_db.get(p) or p for p in sel]
+                return db_keys
+            def_xi = [p for p in team_last_xi.get(tname, []) if p in all_players]
+            return st.multiselect(f"{tname} Playing XI (Last Match)", all_players, default=def_xi, key=f"{key_tag}_hist_{tname}")
+
+    sel_xi1 = _xi_controls(xi_c1, team1, "xi1")
+    sel_xi2 = _xi_controls(xi_c2, team2, "xi2")
 
     xi1_sum = summarize_xi(sel_xi1, bat_ratings, bowl_ratings)
     xi2_sum = summarize_xi(sel_xi2, bat_ratings, bowl_ratings)
@@ -728,6 +793,15 @@ with tab4:
         f"SR: **{striker_row['sr']}** ({int(striker_row['balls']):,} legal balls)"
     )
 
+    st_bat_ph, _ = get_player_phase_profile(engine, striker)
+    death_row = st_bat_ph[st_bat_ph["Phase"] == "Death (16-20)"] if len(st_bat_ph) > 0 else pd.DataFrame()
+    if len(death_row) > 0:
+        dr = death_row.iloc[0]
+        st.caption(
+            f"🔥 **Death-Overs Finisher Profile (Overs 16–20):** **{int(dr['Runs'])} runs** off **{int(dr['Balls'])} balls** | "
+            f"SR: **{dr['SR']}** | 4s/6s: **{int(dr['4s'])}/{int(dr['6s'])}** | Dot %: **{dr['Dot %']}%**"
+        )
+
     mu = get_matchup(engine, striker, active_bowler)
     if mu:
         st.warning(
@@ -926,8 +1000,15 @@ with tab6:
                 for _, r in unresolved.iterrows()
             }
             pick = st.selectbox("Select Logged Prediction", list(opts.keys()), key="res_pick")
+            hist_opts = ["— Enter manually below —"] + [
+                f"{r['match_date']} | {r['team1']} vs {r['team2']} → {r['winner']}"
+                for _, r in match_catalog_df[match_catalog_df["winner"].notna()].head(100).iterrows()
+            ]
+            hist_pick = st.selectbox("Or auto-fill winner from recent DB match", hist_opts, key="res_hist_pick")
+            auto_winner = hist_pick.split("→ ")[-1].strip() if hist_pick != hist_opts[0] else ""
             actual_txt = st.text_input(
                 "Actual Outcome (winning team name for win-prob logs, or final numeric score for 1st-inn logs)",
+                value=auto_winner,
                 key="res_actual",
             )
             if st.button("Save Outcome", key="res_save_btn") and actual_txt.strip():
@@ -1002,3 +1083,67 @@ with tab6:
             })
         st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
     st.caption("Configure `CRICAPI_KEY` in `.env` (see `.env.example`) to enable optional live match feed in Tab 4.")
+
+# ==========================================================
+# TAB 7: IPL 2027 AUCTION SQUADS, STAFF & MONTE CARLO SIMULATOR
+# ==========================================================
+with tab7:
+    st.subheader("IPL 2027 Hub — Verified Auction Squads, Coaching Staff & Title Projection")
+    st.caption(
+        "Sources cross-checked post-Dec 16, 2026 Goa mini-auction (iplt20.com, thehindu.com, wikipedia.org, "
+        "official franchise sites, crictracker.com, mykhel.com, mrcricketuae.com). "
+        "Unannounced official vice-captains & unnamed support roles are honestly labeled."
+    )
+
+    # 1. Monte Carlo IPL 2027 Season Simulation
+    strength_2027 = get_2027_team_strength_table(
+        squads_2027_df, staff_2027_df, bat_ratings, bowl_ratings, team_elo, matches_df
+    )
+    sim_n = st.slider("Monte Carlo Season Simulations", min_value=500, max_value=3000, value=1000, step=500, key="sim_2027_n")
+    sim_df = simulate_ipl_2027_season(strength_2027, prematch_model, matches_df, n_sims=sim_n, seed=2027)
+
+    st.markdown("#### 🏆 Projected IPL 2027 Standings & Title Probabilities (Best Available XI, Max 4 OS)")
+    st.bar_chart(sim_df.set_index("team_name")["Title %"], height=260)
+    st.dataframe(sim_df, width="stretch", hide_index=True)
+
+    st.divider()
+    # 2. All 10 Franchises — Captains, Vice-Captains & Coaching Staff
+    st.markdown("#### 👔 All 10 Franchises — Captains, Leadership & Coaching Staff (2027)")
+    st.dataframe(
+        staff_2027_df.rename(columns={
+            "team_name": "Team", "captain": "Captain", "vc_note": "Vice-Captain / Leadership",
+            "head_coach": "Head Coach", "batting_coach": "Batting / Asst",
+            "bowling_coach": "Bowling", "fielding_coach": "Fielding",
+            "mentor": "Mentor / Advisor", "purse_remaining_cr": "Purse Left (Cr)",
+            "squad_size": "Squad", "overseas_count": "OS",
+        }),
+        width="stretch",
+        hide_index=True,
+    )
+
+    st.divider()
+    # 3. Franchise Squad Explorer
+    st.markdown("#### 🧩 Franchise Squad Explorer (249 Players)")
+    exp_team = st.selectbox("Select Franchise", active_2027_teams, key="sq27_team")
+    t_sq = squads_2027_df[squads_2027_df["team_name"] == exp_team].copy()
+    t_sq["Bat Rating"] = t_sq["db_player_name"].map(lambda k: bat_ratings.get(k, 0.0) if pd.notna(k) else 0.0)
+    t_sq["Bowl Rating"] = t_sq["db_player_name"].map(lambda k: bowl_ratings.get(k, 0.0) if pd.notna(k) else 0.0)
+    t_sq["Status"] = t_sq.apply(
+        lambda r: ("C • " if r["is_captain"] else "") + ("OS" if r["is_overseas"] else "IND") + ("" if r["is_available"] else " • OUT"),
+        axis=1,
+    )
+    disp_sq = t_sq[[
+        "player_name", "role", "Status", "acquisition_type", "price_cr",
+        "Bat Rating", "Bowl Rating", "note",
+    ]].rename(columns={
+        "player_name": "Player", "role": "Role", "acquisition_type": "Type",
+        "price_cr": "Price (Cr)", "note": "Note",
+    })
+    st.dataframe(disp_sq, width="stretch", hide_index=True)
+
+    best_xi = pick_best_available_xi(squads_2027_df, exp_team, bat_ratings, bowl_ratings)
+    if best_xi:
+        st.caption(
+            f"**Projected Best Available XI ({exp_team}, max 4 OS):** "
+            + ", ".join(f"{p['player_name']}{' (C)' if p['is_captain'] else ''}{' ✈' if p['is_overseas'] else ''}" for p in best_xi)
+        )

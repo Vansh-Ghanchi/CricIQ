@@ -638,3 +638,71 @@ def get_match_replay(engine, all_matches: pd.DataFrame, match_id: int, chase_mod
         "turning_points": turning_points,
         "best_over": best_over,
     }
+
+
+def get_team_toss_history(all_matches: pd.DataFrame, team_name: str, venue_name: str | None = None) -> dict:
+    """Team-level toss win %, bowl-first preference, and venue-specific toss preference."""
+    tm = all_matches[(all_matches["team1"] == team_name) | (all_matches["team2"] == team_name)]
+    won = tm[tm["toss_winner"] == team_name]
+    toss_win_pct = round(len(won) * 100.0 / len(tm), 1) if len(tm) > 0 else 50.0
+    field_pct = round((won["toss_decision"].str.lower() == "field").mean() * 100.0, 1) if len(won) > 0 else 50.0
+
+    v_won_n = 0
+    v_field_pct = None
+    if venue_name:
+        vw = won[won["venue_name"] == venue_name]
+        v_won_n = len(vw)
+        if v_won_n > 0:
+            v_field_pct = round((vw["toss_decision"].str.lower() == "field").mean() * 100.0, 1)
+
+    return {
+        "matches": len(tm),
+        "toss_wins": len(won),
+        "toss_win_pct": toss_win_pct,
+        "field_pct": field_pct,
+        "venue_toss_wins": v_won_n,
+        "venue_field_pct": v_field_pct,
+    }
+
+
+def get_team_rest_days(all_matches: pd.DataFrame, team_name: str, ref_date=None) -> dict:
+    """Compute last match date and rest days gap since previous game (fatigue indicator)."""
+    tm = all_matches[(all_matches["team1"] == team_name) | (all_matches["team2"] == team_name)].sort_values("match_date")
+    if len(tm) == 0:
+        return {"last_date": None, "rest_days": None}
+    last_dt = pd.to_datetime(tm["match_date"].iloc[-1]).date()
+    ref = pd.to_datetime(ref_date).date() if ref_date is not None else last_dt
+    return {"last_date": str(last_dt), "rest_days": int((ref - last_dt).days)}
+
+
+def get_team_extras_summary(engine, team_name: str) -> dict:
+    """Average extras conceded per bowling innings (discipline indicator)."""
+    df = pd.read_sql(text("""
+        WITH bowl_inn AS (
+            SELECT d.match_id,
+                   SUM(d.runs_extras) AS extras,
+                   COUNT(*) FILTER (WHERE d.extras_type LIKE '%wides%') AS wides,
+                   COUNT(*) FILTER (WHERE d.extras_type LIKE '%noballs%') AS noballs
+            FROM fact_delivery d
+            JOIN fact_match m ON d.match_id = m.match_id
+            JOIN dim_team t1 ON m.team1_id = t1.team_id
+            JOIN dim_team t2 ON m.team2_id = t2.team_id
+            WHERE d.innings IN (1, 2)
+              AND (CASE WHEN d.batting_team_id = m.team1_id THEN t2.team_name ELSE t1.team_name END) = :tname
+            GROUP BY d.match_id
+        )
+        SELECT COUNT(*) AS inns,
+               ROUND(AVG(extras), 2) AS avg_extras,
+               ROUND(AVG(wides), 2) AS avg_wides,
+               ROUND(AVG(noballs), 2) AS avg_noballs
+        FROM bowl_inn
+    """), engine, params={"tname": team_name})
+    if len(df) == 0 or int(df["inns"].iloc[0] or 0) == 0:
+        return {"inns": 0, "avg_extras": 0.0, "avg_wides": 0.0, "avg_noballs": 0.0}
+    r = df.iloc[0]
+    return {
+        "inns": int(r["inns"]),
+        "avg_extras": float(r["avg_extras"]),
+        "avg_wides": float(r["avg_wides"]),
+        "avg_noballs": float(r["avg_noballs"]),
+    }
