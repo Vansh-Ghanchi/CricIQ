@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import altair as alt
 import joblib
 import numpy as np
 import pandas as pd
@@ -1165,10 +1166,43 @@ with tab5:
                 st.session_state["last_saved_replay_cnt"] = n_saved
             chaser_name = scores.loc[2, "team"]
             st.markdown(f"#### 📈 2nd Innings Win Probability Curve ({chaser_name} Chasing)")
-            chart_df = replay["wp_df"].set_index("over_ball")[["chaser_wp_pct"]].rename(
-                columns={"chaser_wp_pct": f"{chaser_name} Win %"}
+            wp_plot = replay["wp_df"].sort_values(["over_num", "ball_num", "ball_seq"]).copy()
+            ordered_overs = wp_plot["over_ball"].tolist()
+            # Show clean chronological ticks at the start of every over + final ball
+            tick_vals = [
+                lbl for idx, lbl in enumerate(ordered_overs)
+                if lbl.endswith(".1") or idx == len(ordered_overs) - 1
+            ]
+            wp_chart = (
+                alt.Chart(wp_plot)
+                .mark_line(color="#38BDF8", strokeWidth=2.5)
+                .encode(
+                    x=alt.X(
+                        "over_ball:O",
+                        sort=ordered_overs,
+                        title="Over.Ball (Chronological)",
+                        axis=alt.Axis(values=tick_vals, labelAngle=0),
+                    ),
+                    y=alt.Y(
+                        "chaser_wp_pct:Q",
+                        title=f"{chaser_name} Win %",
+                        scale=alt.Scale(domain=[0, 100]),
+                    ),
+                    tooltip=[
+                        alt.Tooltip("over_ball:N", title="Over.Ball"),
+                        alt.Tooltip("batter:N", title="Batter"),
+                        alt.Tooltip("bowler:N", title="Bowler"),
+                        alt.Tooltip("runs_total:Q", title="Runs"),
+                        alt.Tooltip("current_score:Q", title="Score"),
+                        alt.Tooltip("wickets_fallen:Q", title="Wkts"),
+                        alt.Tooltip("chaser_wp_pct:Q", title=f"{chaser_name} Win %"),
+                        alt.Tooltip("delta_wp_pct:Q", title="Δ Win %"),
+                    ],
+                )
+                .properties(height=280)
+                .interactive()
             )
-            st.line_chart(chart_df, height=260)
+            st.altair_chart(wp_chart, width="stretch")
             st.caption(
                 f"✅ Ball-by-ball curve synced to PostgreSQL & Power BI (`vw_bi_match_replay_wp`, "
                 f"{st.session_state.get('last_saved_replay_cnt', len(replay['wp_df']))} deliveries)."
