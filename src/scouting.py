@@ -337,3 +337,209 @@ def build_opposition_dossier_markdown(
         lines.append("_Insufficient historical deliveries for selected era/ball threshold._")
 
     return "\n".join(lines) + "\n"
+
+
+def get_batter_phase_bowling_type_matrix(engine, batter_name: str) -> pd.DataFrame:
+    """Phase (PP / Middle / Death) x Bowling Type (Pace / Spin) matchup matrix for a batter."""
+    df = pd.read_sql(text("""
+        SELECT
+            CASE
+                WHEN d.over_num <= 5 THEN 'Powerplay (1-6)'
+                WHEN d.over_num <= 14 THEN 'Middle (7-15)'
+                ELSE 'Death (16-20)'
+            END AS phase,
+            pm.bowling_type AS bowling_type,
+            SUM(d.runs_batter) AS runs,
+            COUNT(*) FILTER (WHERE d.extras_type IS NULL OR d.extras_type NOT LIKE '%wides%') AS balls,
+            COALESCE(SUM(d.is_wicket) FILTER (
+                WHERE d.player_out_id = bat.player_id
+                  AND (d.wicket_kind NOT IN ('run out', 'retired hurt', 'obstructing the field', 'retired out')
+                       OR d.wicket_kind IS NULL)
+            ), 0) AS outs,
+            COUNT(*) FILTER (
+                WHERE d.runs_batter = 0 AND (d.extras_type IS NULL OR d.extras_type NOT LIKE '%wides%')
+            ) AS dots,
+            COUNT(*) FILTER (WHERE d.runs_batter IN (4, 6)) AS boundaries
+        FROM fact_delivery d
+        JOIN dim_player bat ON d.batter_id = bat.player_id
+        JOIN dim_player bowl ON d.bowler_id = bowl.player_id
+        JOIN dim_player_meta pm ON bowl.player_name = pm.player_name
+        WHERE d.innings IN (1, 2) AND bat.player_name = :pname
+        GROUP BY 1, 2
+    """), engine, params={"pname": batter_name})
+    if len(df) == 0:
+        return df
+    phase_order = {"Powerplay (1-6)": 0, "Middle (7-15)": 1, "Death (16-20)": 2}
+    df["_ord"] = df["phase"].map(phase_order)
+    df["Avg"] = (df["runs"] / df["outs"].replace(0, np.nan)).round(1)
+    df["SR"] = (df["runs"] * 100.0 / df["balls"].replace(0, np.nan)).round(1)
+    df["Dot %"] = (df["dots"] * 100.0 / df["balls"].replace(0, np.nan)).round(1)
+    df["Boundary %"] = (df["boundaries"] * 100.0 / df["balls"].replace(0, np.nan)).round(1)
+    df["Label"] = df.apply(
+        lambda r: f"SR {r['SR']} ({int(r['outs'])}w)" if pd.notna(r["SR"]) else "—",
+        axis=1,
+    )
+    df = df.sort_values(["_ord", "bowling_type"]).drop(columns=["_ord"]).rename(columns={
+        "phase": "Phase",
+        "bowling_type": "Bowling Type",
+        "runs": "Runs",
+        "balls": "Balls",
+        "outs": "Outs",
+    }).reset_index(drop=True)
+    return df
+
+
+def compute_season_wpa(
+    engine,
+    all_matches: pd.DataFrame,
+    season_year: int,
+    chase_model,
+) -> tuple[pd.DataFrame, pd.DataFrame, int]:
+    """Vectorized full-season Win Probability Added (WPA) across every 2nd-innings chase.
+
+    Returns (batter_wpa_df, bowler_wpa_df, n_matches_evaluated).
+    Sign convention:
+      - Chasing Batter WPA = +sum(delta_wp_pct)
+      - Defending Bowler WPA = -sum(delta_wp_pct)  (positive helps defending team win)
+    """
+    from src.config import canonical_venue
+
+    s_matches = all_matches[all_matches["season"].astype(str).str[:4] == str(int(season_year))].copy()
+    if len(s_matches) == 0:
+        return pd.DataFrame(), pd.DataFrame(), 0
+
+    m_ids = [int(x) for x in s_matches["match_id"].tolist()]
+    deliv = pd.read_sql(text("""
+        SELECT
+            d.match_id, d.innings, d.over_num, d.ball_num,
+            bt.team_name AS batting_team,
+            bat.player_name AS batter,
+            bowl.player_name AS bowler,
+            d.runs_batter, d.runs_total, d.is_wicket, d.extras_type
+        FROM fact_delivery d
+        JOIN dim_team bt ON d.batting_team_id = bt.team_id
+        JOIN dim_player bat ON d.batter_id = bat.player_id
+        JOIN dim_player bowl ON d.bowler_id = bowl.player_id
+        WHERE d.match_id = ANY(:mids) AND d.innings IN (1, 2)
+        ORDER BY d.match_id, d.innings, d.over_num, d.ball_num
+    """), engine, params={"mids": m_ids})
+    if len(deliv) == 0:
+        return pd.DataFrame(), pd.DataFrame(), 0
+
+    et = deliv["extras_type"].fillna("")
+    deliv["is_legal"] = (~(et.str.contains("wides") | et.str.contains("noballs"))).astype(int)
+
+    # First-innings scores (target = inn1 + 1) & team maps
+    inn1_scores = deliv[deliv["innings"] == 1].groupby("match_id")["runs_total"].sum().to_dict()
+    inn1_team = deliv[deliv["innings"] == 1].groupby("match_id")["batting_team"].first().to_dict()
+    m_meta = s_matches.set_index("match_id").to_dict("index")
+
+    # Pre-season rolling context per match (strictly past-only!)
+    decided = all_matches[all_matches["winner"].notna()].copy()
+    decided["match_date"] = pd.to_datetime(decided["match_date"])
+    decided["venue_name"] = decided["venue_name"].apply(canonical_venue)
+
+    chase_all = deliv[deliv["innings"] == 2].copy()
+    if len(chase_all) == 0:
+        return pd.DataFrame(), pd.DataFrame(), 0
+
+    # Keep only matches where both innings exist and are non-D/L
+    valid_mids = [
+        mid for mid in chase_all["match_id"].unique().tolist()
+        if mid in inn1_scores and mid in m_meta and pd.isna(m_meta[mid].get("method"))
+    ]
+    chase_all = chase_all[chase_all["match_id"].isin(valid_mids)].copy()
+    if len(chase_all) == 0:
+        return pd.DataFrame(), pd.DataFrame(), 0
+
+    chunks = []
+    for mid, grp in chase_all.groupby("match_id", sort=False):
+        c = grp.copy().reset_index(drop=True)
+        meta = m_meta[mid]
+        target = int(inn1_scores[mid]) + 1
+        chaser = str(c["batting_team"].iloc[0])
+        defender = str(inn1_team.get(mid, ""))
+        vname = canonical_venue(str(meta["venue_name"]))
+        mdate = pd.to_datetime(meta["match_date"])
+
+        past = decided[(decided["match_date"] < mdate) | ((decided["match_date"] == mdate) & (decided["match_id"] < mid))]
+        p_t = past[(past["team1"] == chaser) | (past["team2"] == chaser)].tail(5)
+        last5 = float((p_t["winner"] == chaser).mean()) if len(p_t) > 0 else 0.5
+        p_h = past[((past["team1"] == chaser) & (past["team2"] == defender)) | ((past["team1"] == defender) & (past["team2"] == chaser))]
+        h2h = float((p_h["winner"] == chaser).mean()) if len(p_h) > 0 else 0.5
+        p_v = past[(past["venue_name"] == vname) & (past["result_type"].isin(["runs", "wickets"]))]
+        if len(p_v) > 0:
+            dec_s = p_v["toss_decision"].astype(str).str.lower()
+            v_chase = float((((p_v["toss_winner"] == p_v["winner"]) & (dec_s == "field")) | ((p_v["toss_winner"] != p_v["winner"]) & (dec_s == "bat"))).mean())
+        else:
+            v_chase = 0.5
+
+        c["target"] = target
+        c["venue_name"] = vname
+        c["current_score"] = c["runs_total"].cumsum()
+        c["wickets_fallen"] = c["is_wicket"].cumsum()
+        c["balls_bowled"] = c["is_legal"].cumsum()
+        c["balls_left"] = (120 - c["balls_bowled"]).clip(lower=0)
+        c["runs_left"] = (target - c["current_score"]).clip(lower=0)
+        c["wickets_left"] = (10 - c["wickets_fallen"]).clip(lower=0)
+        c["crr"] = np.where(c["balls_bowled"] > 0, (c["current_score"] * 6.0) / c["balls_bowled"], 0.0)
+        c["rrr"] = np.where(c["balls_left"] > 0, (c["runs_left"] * 6.0) / c["balls_left"], 0.0)
+        c["phase"] = np.where(c["over_num"] <= 5, 0, np.where(c["over_num"] <= 14, 1, 2))
+        c["last_12_runs"] = c["runs_total"].rolling(12, min_periods=1).sum()
+        c["last_12_wkts"] = c["is_wicket"].rolling(12, min_periods=1).sum()
+        wkt_stint = c["is_wicket"].shift(1, fill_value=0).cumsum()
+        c["partnership_runs"] = np.where(c["is_wicket"] == 1, 0, c.groupby(wkt_stint)["runs_total"].cumsum())
+        c["team_last_5_win_pct"] = last5
+        c["h2h_win_pct"] = h2h
+        c["venue_chase_win_pct"] = v_chase
+        c["toss_won_by_chaser"] = 1 if meta.get("toss_winner") == chaser else 0
+        chunks.append(c)
+
+    big = pd.concat(chunks, ignore_index=True)
+    active = (big["balls_bowled"] > 0) & (big["balls_left"] > 0) & (big["runs_left"] > 0) & (big["wickets_left"] > 0)
+    probs = np.zeros(len(big))
+    if active.any():
+        feat_cols = [
+            "batting_team", "venue_name", "runs_left", "balls_left", "wickets_left", "target",
+            "crr", "rrr", "team_last_5_win_pct", "h2h_win_pct", "venue_chase_win_pct",
+            "toss_won_by_chaser", "phase", "last_12_runs", "last_12_wkts", "partnership_runs",
+        ]
+        probs[active.values] = chase_model.predict_proba(big.loc[active, feat_cols])[:, 1]
+    probs[(big["runs_left"] == 0).values] = 1.0
+    probs[(big["balls_left"] == 0).values & (big["runs_left"] > 0).values] = 0.0
+    probs[(big["wickets_left"] == 0).values & (big["runs_left"] > 0).values] = 0.0
+
+    big["wp_pct"] = probs * 100.0
+    # Compute delta strictly within each match_id
+    big["prev_wp"] = big.groupby("match_id")["wp_pct"].shift(1)
+    big["prev_wp"] = big["prev_wp"].fillna(big["wp_pct"])
+    big["delta_wp_pct"] = big["wp_pct"] - big["prev_wp"]
+
+    bat_wpa = (
+        big.groupby("batter", as_index=False)
+        .agg(
+            Matches=("match_id", "nunique"),
+            Balls=("ball_num", "count"),
+            Runs=("runs_batter", "sum"),
+            WPA=("delta_wp_pct", "sum"),
+        )
+        .sort_values("WPA", ascending=False)
+        .reset_index(drop=True)
+    )
+    bat_wpa["WPA"] = bat_wpa["WPA"].round(1)
+    bat_wpa["WPA / Match"] = (bat_wpa["WPA"] / bat_wpa["Matches"].replace(0, np.nan)).round(1)
+
+    bowl_wpa = (
+        big.groupby("bowler", as_index=False)
+        .agg(
+            Matches=("match_id", "nunique"),
+            Balls=("ball_num", "count"),
+            Runs=("runs_total", "sum"),
+            Wkts=("is_wicket", "sum"),
+            _raw_wpa=("delta_wp_pct", "sum"),
+        )
+    )
+    bowl_wpa["WPA"] = (-bowl_wpa["_raw_wpa"]).round(1)
+    bowl_wpa["WPA / Match"] = (bowl_wpa["WPA"] / bowl_wpa["Matches"].replace(0, np.nan)).round(1)
+    bowl_wpa = bowl_wpa.drop(columns=["_raw_wpa"]).sort_values("WPA", ascending=False).reset_index(drop=True)
+    return bat_wpa, bowl_wpa, len(valid_mids)

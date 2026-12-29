@@ -59,7 +59,9 @@ from src.prediction_log import (
 from src.scouting import (
     build_opposition_dossier_markdown,
     compute_match_wpa,
+    compute_season_wpa,
     compute_xruns_and_scouting,
+    get_batter_phase_bowling_type_matrix,
 )
 from src.season_2027 import (
     get_2027_squad_depth_matrix,
@@ -265,6 +267,11 @@ def load_player_meta():
 @st.cache_data
 def load_scouting_lab(min_year: int, min_balls: int):
     return compute_xruns_and_scouting(get_db_engine(), min_year=min_year, min_balls=min_balls)
+
+
+@st.cache_data
+def load_season_wpa_cached(season_year: int):
+    return compute_season_wpa(get_db_engine(), all_matches_df, season_year, chase_model)
 
 
 @st.cache_data
@@ -1620,3 +1627,57 @@ with tab8:
     )
     with st.expander("Preview Scouting Dossier"):
         st.markdown(dos_md)
+
+    st.divider()
+    st.markdown("#### ⚡ Full-Season Win Probability Added (`WPA` — Clutch Leaderboard)")
+    wpa_years = sorted(match_catalog_df["season"].astype(str).str[:4].astype(int).unique().tolist(), reverse=True)
+    sel_wpa_yr = st.selectbox("Select IPL Season for Full-Season WPA", wpa_years, index=0, key="sc_wpa_yr")
+    s_bat_wpa, s_bowl_wpa, n_wpa_matches = load_season_wpa_cached(int(sel_wpa_yr))
+    if n_wpa_matches > 0:
+        st.caption(
+            f"Evaluated across **{n_wpa_matches}** non-D/L chases in **IPL {sel_wpa_yr}** using `win_predictor_v2.pkl` "
+            "(strictly past-only pre-match context). Positive WPA = winning impact for that player."
+        )
+        sw1, sw2 = st.columns(2)
+        with sw1:
+            st.markdown(f"**Top 15 Chasing Batters (`IPL {sel_wpa_yr}` WPA)**")
+            st.dataframe(s_bat_wpa.head(15), width="stretch", hide_index=True)
+        with sw2:
+            st.markdown(f"**Top 15 Defending Bowlers (`IPL {sel_wpa_yr}` WPA)**")
+            st.dataframe(s_bowl_wpa.head(15), width="stretch", hide_index=True)
+    else:
+        st.info(f"No valid chases found for IPL {sel_wpa_yr}.")
+
+    st.divider()
+    st.markdown("#### 🔥 Phase × Bowling-Type Matchup Heatmap (Where Is a Batter Weak?)")
+    hm_default = all_players.index("V Kohli") if "V Kohli" in all_players else 0
+    hm_player = st.selectbox("Select Batter for Tactical Matchup Plan", all_players, index=hm_default, key="sc_hm_bat")
+    hm_df = get_batter_phase_bowling_type_matrix(engine, hm_player)
+    if len(hm_df) > 0:
+        hm_rect = (
+            alt.Chart(hm_df)
+            .mark_rect(cornerRadius=4)
+            .encode(
+                x=alt.X("Bowling Type:N", title="Bowling Type"),
+                y=alt.Y("Phase:N", sort=["Powerplay (1-6)", "Middle (7-15)", "Death (16-20)"], title="Phase"),
+                color=alt.Color(
+                    "SR:Q",
+                    title="Strike Rate",
+                    scale=alt.Scale(scheme="redyellowgreen", domain=[95, 190]),
+                ),
+                tooltip=["Phase", "Bowling Type", "Runs", "Balls", "Outs", "Avg", "SR", "Dot %", "Boundary %"],
+            )
+        )
+        hm_text = (
+            alt.Chart(hm_df)
+            .mark_text(fontSize=12, fontWeight="bold", color="#0F172A")
+            .encode(
+                x=alt.X("Bowling Type:N"),
+                y=alt.Y("Phase:N", sort=["Powerplay (1-6)", "Middle (7-15)", "Death (16-20)"]),
+                text="Label:N",
+            )
+        )
+        st.altair_chart((hm_rect + hm_text).properties(height=240), width="stretch")
+        st.dataframe(hm_df.drop(columns=["Label"]), width="stretch", hide_index=True)
+    else:
+        st.caption(f"No verified Pace/Spin deliveries faced by {hm_player} yet.")
