@@ -28,10 +28,12 @@ CREATE TABLE IF NOT EXISTS fact_match (
     winner_id INT REFERENCES dim_team(team_id),
     result_type VARCHAR(30),
     result_margin NUMERIC,
-    player_of_match_id INT REFERENCES dim_player(player_id)
+    player_of_match_id INT REFERENCES dim_player(player_id),
+    stage VARCHAR(40),
+    method VARCHAR(20)
 );
 
--- 3. Fact Delivery Table (295,732 rows)
+-- 3. Fact Delivery Table (295,732 total rows incl. 175 Super Over deliveries; 295,557 regulation deliveries)
 CREATE TABLE IF NOT EXISTS fact_delivery (
     delivery_id BIGSERIAL PRIMARY KEY,
     match_id INT REFERENCES fact_match(match_id),
@@ -47,11 +49,47 @@ CREATE TABLE IF NOT EXISTS fact_delivery (
     runs_total INT DEFAULT 0,
     is_wicket INT DEFAULT 0,
     player_out_id INT REFERENCES dim_player(player_id),
-    wicket_kind VARCHAR(50)
+    wicket_kind VARCHAR(50),
+    extras_type VARCHAR(30)
 );
 
--- 4. Manual B-Tree Indexes (Fast Joins & Aggregations)
+-- 4. Fact Global T20 Form Table (T20I / BBL / SA20 / ILT20 player-match aggregates)
+CREATE TABLE IF NOT EXISTS fact_global_t20_form (
+    id SERIAL PRIMARY KEY,
+    match_id VARCHAR(50) NOT NULL,
+    match_date DATE NOT NULL,
+    league VARCHAR(30),
+    player_name VARCHAR(100) NOT NULL,
+    runs_scored INT DEFAULT 0,
+    balls_faced INT DEFAULT 0,
+    wickets_taken INT DEFAULT 0,
+    runs_conceded INT DEFAULT 0,
+    balls_bowled INT DEFAULT 0
+);
+
+-- 5. Prediction Audit Log Table (tracks live/manual predictions vs actual outcomes)
+CREATE TABLE IF NOT EXISTS fact_prediction_log (
+    id SERIAL PRIMARY KEY,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    match_date DATE,
+    stage VARCHAR(30) NOT NULL,
+    team1 VARCHAR(100),
+    team2 VARCHAR(100),
+    venue_name VARCHAR(150),
+    model_name VARCHAR(80),
+    model_version VARCHAR(20) DEFAULT 'v2',
+    predicted_prob NUMERIC(6,4),
+    predicted_score NUMERIC(6,1),
+    context_note VARCHAR(250),
+    actual_outcome VARCHAR(60),
+    is_correct BOOLEAN
+);
+
+-- 6. Manual B-Tree Indexes (Fast Joins & Aggregations)
 CREATE INDEX IF NOT EXISTS idx_delivery_match ON fact_delivery(match_id);
 CREATE INDEX IF NOT EXISTS idx_delivery_batter ON fact_delivery(batter_id);
 CREATE INDEX IF NOT EXISTS idx_delivery_bowler ON fact_delivery(bowler_id);
 CREATE INDEX IF NOT EXISTS idx_match_season ON fact_match(season);
+CREATE INDEX IF NOT EXISTS idx_global_t20_date ON fact_global_t20_form(match_date);
+CREATE INDEX IF NOT EXISTS idx_global_t20_player ON fact_global_t20_form(player_name);
+CREATE INDEX IF NOT EXISTS idx_pred_log_stage ON fact_prediction_log(stage);

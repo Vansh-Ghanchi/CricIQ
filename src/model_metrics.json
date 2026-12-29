@@ -1,0 +1,30 @@
+{
+  "prematch": {
+    "algorithm": "LogisticRegression (diff+XI, alpha=80)",
+    "features": "Symmetric diffs: Elo + Form (5/10) + H2H + XI Bat/Bowl + Venue Chase Edge + Toss",
+    "accuracy": 0.5506,
+    "roc_auc": 0.5751,
+    "cv_time_accuracy": 0.4967,
+    "cv_time_roc_auc": 0.5071,
+    "cv_time_logloss": 0.6937,
+    "cv_time_brier": 0.2503
+  },
+  "innings1": {
+    "algorithm": "HistGradientBoostingRegressor",
+    "features": "Score state + Venue + Phase + Momentum (12b) + Partnership",
+    "mae": 13.63,
+    "r2": 0.6504,
+    "cv_time_mae": 16.23,
+    "cv_time_r2": 0.607
+  },
+  "chase_v2": {
+    "algorithm": "LogisticRegression",
+    "features": "Chase state + Form + H2H + Venue + Phase + Momentum (12b) + Partnership",
+    "accuracy": 0.8093,
+    "roc_auc": 0.898,
+    "cv_time_accuracy": 0.7729,
+    "cv_time_roc_auc": 0.8695,
+    "cv_time_logloss": 0.4808,
+    "cv_time_brier": 0.1565
+  }
+}

@@ -1,54 +1,75 @@
+import json
 import sys
-import os
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import joblib
 import numpy as np
 import pandas as pd
 import streamlit as st
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
+from src.analytics import (
+    compute_h2h_deep_dive,
+    compute_target_difficulty,
+    compute_venue_deep_dive,
+    get_match_catalog,
+    get_match_replay,
+    get_matchup,
+    get_player_phase_profile,
+    load_innings_summary,
+)
+from src.config import (
+    MODELS_DIR,
+    canonical_venue,
+    get_engine,
+    infer_chasing_winner,
+    load_model_metrics,
+)
+from src.explainability import explain_linear_prediction, get_global_coefficients
+from src.live_score_api import fetch_current_ipl_matches, get_api_key
+from src.player_ratings import get_current_player_ratings_and_xis, summarize_xi
+from src.prediction_log import (
+    compute_log_summary,
+    load_prediction_log,
+    log_prediction,
+    resolve_prediction,
+)
 from src.weather_api import get_live_weather
 
 st.set_page_config(page_title="CricIQ v2 — Full-Lifecycle IPL Platform", page_icon="🏏", layout="wide")
 
-# Exact canonical mapping matching dim_venue in criciq_db
-VENUE_ALIAS_MAP = {
-    "Feroz Shah Kotla": "Arun Jaitley Stadium",
-    "Sardar Patel Stadium": "Narendra Modi Stadium",
-    "Punjab Cricket Association Stadium": "IS Bindra Stadium, Mohali",
-    "Punjab Cricket Association IS Bindra Stadium": "IS Bindra Stadium, Mohali",
-    "Subrata Roy Sahara Stadium": "Maharashtra Cricket Association Stadium",
-    "Zayed Cricket Stadium": "Sheikh Zayed Stadium",
-}
 
-
-def canonical_venue(name: str) -> str:
-    if not isinstance(name, str):
-        return name
-    clean = name.strip()
-    return VENUE_ALIAS_MAP.get(clean, clean)
+@st.cache_resource
+def get_db_engine():
+    return get_engine()
 
 
 @st.cache_resource
 def load_models():
-    chase_model = joblib.load("src/win_predictor_v2.pkl")
-    prematch_model = joblib.load("src/prematch_predictor.pkl")
-    innings1_model = joblib.load("src/innings1_predictor.pkl")
+    chase_model = joblib.load(MODELS_DIR / "win_predictor_v2.pkl")
+    prematch_model = joblib.load(MODELS_DIR / "prematch_predictor.pkl")
+    innings1_model = joblib.load(MODELS_DIR / "innings1_predictor.pkl")
     return chase_model, prematch_model, innings1_model
+
+
+@st.cache_data(ttl=600)
+def fetch_weather(venue_name: str):
+    return get_live_weather(venue_name)
 
 
 @st.cache_data
 def load_db_data():
-    engine = create_engine("postgresql+psycopg2://criciq_user:criciq_pass@localhost:5432/criciq_db")
+    engine = get_db_engine()
 
     teams = pd.read_sql(text("SELECT team_name FROM dim_team ORDER BY team_name"), engine)["team_name"].tolist()
+    all_players = pd.read_sql(text("SELECT player_name FROM dim_player ORDER BY player_name"), engine)["player_name"].tolist()
 
-    # Load ALL matches including No Result (winner_id IS NULL)
+    # Load ALL matches including Ties, No Results, Stage, and D/L Method
     all_matches = pd.read_sql(text("""
-        SELECT m.match_id, m.match_date, v.venue_name,
+        SELECT m.match_id, m.match_date, m.season, m.stage, m.method, v.venue_name,
                t1.team_name AS team1, t2.team_name AS team2,
                tw.team_name AS toss_winner, m.toss_decision,
-               w.team_name AS winner
+               w.team_name AS winner, m.result_type, m.result_margin
         FROM fact_match m
         JOIN dim_venue v ON m.venue_id = v.venue_id
         JOIN dim_team t1 ON m.team1_id = t1.team_id
@@ -57,28 +78,18 @@ def load_db_data():
         LEFT JOIN dim_team w ON m.winner_id = w.team_id
         ORDER BY m.match_date ASC, m.match_id ASC
     """), engine)
-
-    # Apply canonical venue mapping so renamed stadiums merge cleanly
     all_matches["raw_venue_name"] = all_matches["venue_name"]
     all_matches["venue_name"] = all_matches["venue_name"].apply(canonical_venue)
     venues = sorted(all_matches["venue_name"].dropna().unique().tolist())
 
-    # Decided matches only (used for Elo, Form, H2H)
     decided_matches = all_matches[all_matches["winner"].notna()].copy()
 
-    # Pull raw innings totals, then aggregate by canonical venue_name in Pandas
-    raw_inn = pd.read_sql(text("""
-        SELECT d.match_id, v.venue_name, d.innings,
-               SUM(d.runs_total) AS runs,
-               SUM(d.is_wicket) AS wickets
-        FROM fact_delivery d
-        JOIN fact_match m ON d.match_id = m.match_id
-        JOIN dim_venue v ON m.venue_id = v.venue_id
-        WHERE d.innings IN (1, 2)
-        GROUP BY d.match_id, v.venue_name, d.innings
-    """), engine)
-    raw_inn["venue_name"] = raw_inn["venue_name"].apply(canonical_venue)
+    # Reusable innings summary with phase totals for Venue / H2H / Innings Break analytics
+    inn_summary = load_innings_summary(engine)
+    match_catalog = get_match_catalog(engine)
 
+    # Venue scoring & runs/wkt averages
+    raw_inn = inn_summary[["match_id", "venue_name", "innings", "runs", "wickets"]]
     inn1 = raw_inn[raw_inn["innings"] == 1].groupby("venue_name").agg(
         avg_inn1_score=("runs", "mean"),
         inn1_runs=("runs", "sum"),
@@ -95,7 +106,7 @@ def load_db_data():
     venue_stats["inn1_runs_per_wkt"] = (venue_stats["inn1_runs"] / venue_stats["inn1_wkts"].replace(0, np.nan)).round(1)
     venue_stats["inn2_runs_per_wkt"] = (venue_stats["inn2_runs"] / venue_stats["inn2_wkts"].replace(0, np.nan)).round(1)
 
-    # Team 1st & 2nd Innings Avg Scores & Bowling Averages
+    # Team 1st & 2nd Innings Avg Scores & Batting Runs per Wicket Lost
     team_stats = pd.read_sql(text("""
         WITH team_inn AS (
             SELECT d.match_id, t.team_name, d.innings,
@@ -115,7 +126,7 @@ def load_db_data():
         GROUP BY team_name
     """), engine)
 
-    # Exact legal balls faced & Strike Rate (excludes only wides per official T20/IPL rules)
+    # Exact legal balls faced & Strike Rate (excludes wides per official T20/IPL rules)
     players = pd.read_sql(text("""
         SELECT p.player_name,
                COUNT(*) FILTER (
@@ -141,6 +152,17 @@ def load_db_data():
                ) >= 100
         ORDER BY runs DESC
     """), engine)
+
+    # Active bowlers list (sorted by balls bowled for quick matchup selection)
+    bowlers = pd.read_sql(text("""
+        SELECT p.player_name, COUNT(*) AS balls
+        FROM fact_delivery d
+        JOIN dim_player p ON d.bowler_id = p.player_id
+        WHERE d.innings IN (1, 2)
+        GROUP BY p.player_name
+        HAVING COUNT(*) >= 120
+        ORDER BY balls DESC
+    """), engine)["player_name"].tolist()
 
     # Global Recent T20 Form (Last 180 days from latest date in DB)
     global_form = pd.read_sql(text("""
@@ -170,23 +192,97 @@ def load_db_data():
         team_elo[t2] = r2 + K * ((1.0 - actual_t1) - (1.0 - expected_t1))
 
     matches_desc = decided_matches.sort_values(["match_date", "match_id"], ascending=False).reset_index(drop=True)
-    return teams, venues, all_matches, matches_desc, venue_stats, team_stats, players, global_form, team_elo
+    return (
+        teams, venues, all_players, bowlers, all_matches, matches_desc,
+        inn_summary, match_catalog, venue_stats, team_stats, players, global_form, team_elo,
+    )
 
 
+@st.cache_data
+def load_calibration_data() -> dict:
+    path = MODELS_DIR / "calibration_data.json"
+    if not path.is_file():
+        return {}
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+@st.cache_data
+def load_player_ratings():
+    return get_current_player_ratings_and_xis(get_db_engine())
+
+
+def venue_chase_breakdown(all_matches: pd.DataFrame, venue_name: str):
+    v_all = all_matches[all_matches["venue_name"] == venue_name]
+    v_total = len(v_all)
+    v_ties = int((v_all["result_type"] == "tie").sum())
+    v_no_result = int((v_all["result_type"] == "no result").sum())
+    v_reg = v_all[v_all["result_type"].isin(["runs", "wickets"]) & v_all["winner"].notna()]
+    if len(v_reg) == 0:
+        return v_total, 0, 0, v_ties, v_no_result, 0, 0.5
+    chase_won = int(v_reg.apply(
+        lambda r: infer_chasing_winner(r["toss_winner"], r["toss_decision"], r["winner"]),
+        axis=1,
+    ).sum())
+    bat_first_won = len(v_reg) - chase_won
+    chase_pct = chase_won / len(v_reg)
+    return v_total, bat_first_won, chase_won, v_ties, v_no_result, len(v_reg), chase_pct
+
+
+def render_weather_strip(weather: dict | None):
+    if not weather:
+        st.caption("Live weather currently unavailable for this stadium (using historical venue metrics).")
+        return
+    w1, w2, w3, w4 = st.columns(4)
+    w1.metric("Temp", f"{weather['temp']}°C")
+    w2.metric("Humidity", f"{weather['humidity']}%")
+    w3.metric("Rain Prob", f"{weather['rain_prob']}%")
+    w4.metric("Dew Risk", f"{weather['dew_risk']} (gap {weather['temp_dew_gap']}°C)")
+
+    w5, w6, w7, w8 = st.columns(4)
+    w5.metric("Wind", f"{weather['wind_speed']} km/h {weather['wind_dir']}" if weather.get("wind_speed") is not None else "N/A")
+    w6.metric("Cloud Cover", f"{weather['cloud_cover']}%" if weather.get("cloud_cover") is not None else "N/A")
+    w7.metric("Pressure", f"{weather['pressure']:.0f} hPa" if weather.get("pressure") is not None else "N/A")
+    w8.metric("UV Index", f"{weather['uv_index']}" if weather.get("uv_index") is not None else "N/A")
+
+
+engine = get_db_engine()
 chase_model, prematch_model, innings1_model = load_models()
-teams, venues, all_matches_df, matches_df, venue_stats_df, team_stats_df, players_df, global_df, team_elo = load_db_data()
+metrics = load_model_metrics()
+(
+    teams, venues, all_players, bowlers, all_matches_df, matches_df,
+    inn_summary_df, match_catalog_df, venue_stats_df, team_stats_df,
+    players_df, global_df, team_elo,
+) = load_db_data()
+bat_ratings, bowl_ratings, team_last_xi, era_rpo = load_player_ratings()
 
-st.title("🏏 CricIQ v2: Complete IPL Match Intelligence Platform")
-st.caption("Pre-Match & Toss Strategy → Merged Canonical Stadium Analytics → 1st Innings Par Score → 2nd Innings Live Chase")
+pm_meta = metrics.get("prematch", {})
+i1_meta = metrics.get("innings1", {})
+ch_meta = metrics.get("chase_v2", {})
+i1_mae = float(i1_meta.get("cv_time_mae", i1_meta.get("mae", 16.0)))
+i1_band = max(1, int(round(i1_mae)))
+pm_algo = pm_meta.get("algorithm", "Model")
+pm_auc_lbl = f"{pm_meta['cv_time_roc_auc']:.4f}" if "cv_time_roc_auc" in pm_meta else (f"{pm_meta['roc_auc']:.4f}" if "roc_auc" in pm_meta else "N/A")
+pm_ll_lbl = f"{pm_meta['cv_time_logloss']:.4f}" if "cv_time_logloss" in pm_meta else "N/A"
+i1_mae_lbl = f"{i1_mae:.2f} CV MAE" if "cv_time_mae" in i1_meta else (f"{i1_mae:.2f} MAE" if "mae" in i1_meta else "Par Score")
+ch_auc_lbl = f"{ch_meta['cv_time_roc_auc']:.4f} CV AUC" if "cv_time_roc_auc" in ch_meta else (f"{ch_meta['roc_auc']:.4f} AUC" if "roc_auc" in ch_meta else "Live Chase")
 
-tab1, tab2, tab3 = st.tabs([
-    "1️⃣ Pre-Match, Toss & Venue Intelligence",
-    "2️⃣ 1st Innings Par Score (16.11 MAE)",
-    "3️⃣ 2nd Innings Live Chase (0.8523 AUC)"
+st.title("🏏 CricIQ v2: Complete IPL Match Lifecycle Platform")
+st.caption("Pre-Match & Toss → 1st Innings → Innings Break → 2nd Innings Live Chase → Post-Match Replay → Audit & Explainability")
+
+tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
+    "1️⃣ Pre-Match & Toss",
+    f"2️⃣ 1st Innings ({i1_mae_lbl})",
+    "3️⃣ Innings Break",
+    f"4️⃣ 2nd Innings Chase ({ch_auc_lbl})",
+    "5️⃣ Post-Match Replay",
+    "6️⃣ Audit & Explainability",
 ])
 
 # ==========================================================
-# TAB 1: PRE-MATCH, TOSS DECISION & VENUE/TEAM INTELLIGENCE
+# TAB 1: PRE-MATCH, TOSS DECISION, WEATHER & DEEP-DIVE STATS
 # ==========================================================
 with tab1:
     c_t1, c_t2, c_v = st.columns([1, 1, 1.3])
@@ -197,42 +293,22 @@ with tab1:
     with c_v:
         pm_venue = st.selectbox("Match Venue / Stadium", venues, key="pm_venue")
 
-    # Live Weather & Dew Risk
-    weather = get_live_weather(pm_venue)
-    if weather:
-        w1, w2, w3, w4 = st.columns(4)
-        w1.metric("Temp", f"{weather['temp']}°C")
-        w2.metric("Humidity", f"{weather['humidity']}%")
-        w3.metric("Rain Prob", f"{weather['rain_prob']}%")
-        w4.metric("Dew Risk", weather["dew_risk"])
-    else:
-        st.caption("Live weather currently unavailable for this stadium (using historical venue metrics).")
+    # Expanded Live Weather & Dew Risk
+    weather = fetch_weather(pm_venue)
+    render_weather_strip(weather)
 
     # Exact Venue Match Result Breakdown (merged across historical renames)
-    v_all = all_matches_df[all_matches_df["venue_name"] == pm_venue]
-    v_total = len(v_all)
-    v_no_result = int(v_all["winner"].isna().sum())
-    v_decided = v_all[v_all["winner"].notna()]
-
-    bat_first_won = int(v_decided.apply(
-        lambda r: (
-            (r["toss_winner"] == r["winner"] and str(r["toss_decision"]).lower() == "bat") or
-            (r["toss_winner"] != r["winner"] and str(r["toss_decision"]).lower() == "field")
-        ),
-        axis=1
-    ).sum()) if len(v_decided) > 0 else 0
-    chase_won = len(v_decided) - bat_first_won
-    pm_v_chase = (chase_won / len(v_decided)) if len(v_decided) > 0 else 0.52
+    v_total, bat_first_won, chase_won, v_ties, v_no_result, n_decided, pm_v_chase = venue_chase_breakdown(all_matches_df, pm_venue)
 
     st.markdown(f"#### 🏟️ {pm_venue} — Match Result Breakdown")
-    r_v1, r_v2, r_v3, r_v4, r_v5 = st.columns(5)
+    r_v1, r_v2, r_v3, r_v4, r_v5, r_v6 = st.columns(6)
     r_v1.metric("Total Matches", f"{v_total}")
     r_v2.metric("Batting 1st Won", f"{bat_first_won}")
     r_v3.metric("Chasing Won", f"{chase_won}")
-    r_v4.metric("No Result", f"{v_no_result}")
-    r_v5.metric("Chase Win %", f"{pm_v_chase*100:.1f}%")
+    r_v4.metric("Ties (SO)", f"{v_ties}")
+    r_v5.metric("No Result", f"{v_no_result}")
+    r_v6.metric("Chase Win %", f"{pm_v_chase*100:.1f}%")
 
-    # Venue Scoring & Bowling Averages
     vs_row = venue_stats_df[venue_stats_df["venue_name"] == pm_venue]
     avg1 = float(vs_row["avg_inn1_score"].iloc[0]) if len(vs_row) > 0 and pd.notna(vs_row["avg_inn1_score"].iloc[0]) else 165.0
     avg2 = float(vs_row["avg_inn2_score"].iloc[0]) if len(vs_row) > 0 and pd.notna(vs_row["avg_inn2_score"].iloc[0]) else 155.0
@@ -245,22 +321,46 @@ with tab1:
     s_v3.metric("1st Inn Runs/Wkt", f"{rpw1:.1f}")
     s_v4.metric("2nd Inn Runs/Wkt", f"{rpw2:.1f}")
 
+    # Venue Deep-Dive (Records, Target-Range Chase Table, Phase Profile)
+    v_deep = compute_venue_deep_dive(inn_summary_df, pm_venue)
+    hc = v_deep["highest_chase"]
+    ld = v_deep["lowest_defended"]
+    rec_c1, rec_c2 = st.columns(2)
+    with rec_c1:
+        if hc:
+            st.caption(f"📈 **Highest Successful Chase:** {hc['target']} ({hc['team']} vs {hc['opp']}, {hc['season']} — {hc['score']}/{hc['wkts']})")
+    with rec_c2:
+        if ld:
+            st.caption(f"🛡️ **Lowest Defended Total (Full Inn):** {ld['total']} ({ld['team']} vs {ld['opp']}, {ld['season']})")
+
+    vd1, vd2 = st.columns(2)
+    with vd1:
+        st.markdown("**Chase Success by Target Range (Non-D/L Full Inn)**")
+        st.dataframe(v_deep["target_table"], width="stretch", hide_index=True)
+    with vd2:
+        st.markdown("**Avg 1st Innings Phase Scoring**")
+        if len(v_deep["phase_df"]) > 0:
+            st.dataframe(v_deep["phase_df"], width="stretch", hide_index=True)
+
     # Condition-Based Toss Decision Engine (Bat vs Bowl First)
     dew_high = weather is not None and weather.get("dew_risk") == "High"
     if pm_v_chase >= 0.54 or dew_high:
         rec_call = "BOWL FIRST (Chase)"
-        rec_reason = f"Chasing teams win {pm_v_chase*100:.1f}% of decided matches" + (" and **High Dew Risk** is active live." if dew_high else " at this venue.")
+        rec_reason = f"Chasing teams win {pm_v_chase*100:.1f}% of regulation decided matches" + (
+            " and **High Dew Risk** is active live." if dew_high else " at this venue."
+        )
         st.success(f"🧭 **Toss Strategy Recommendation:** **{rec_call}** — {rec_reason}")
     elif pm_v_chase <= 0.46:
         rec_call = "BAT FIRST (Defend)"
-        rec_reason = f"Teams defending win {(1 - pm_v_chase)*100:.1f}% of decided matches here with Avg 1st Innings {avg1:.1f}."
+        rec_reason = f"Teams defending win {(1 - pm_v_chase)*100:.1f}% of regulation decided matches here with Avg 1st Innings {avg1:.1f}."
         st.info(f"🧭 **Toss Strategy Recommendation:** **{rec_call}** — {rec_reason}")
     else:
         rec_call = "BALANCED (Slight Edge to Bowling First)"
-        rec_reason = f"Venue is nearly even ({pm_v_chase*100:.1f}% chase wins across {len(v_decided)} decided matches)."
+        rec_reason = f"Venue is nearly even ({pm_v_chase*100:.1f}% chase wins across {n_decided} regulation decided matches)."
         st.warning(f"🧭 **Toss Strategy Recommendation:** **{rec_call}** — {rec_reason}")
 
-    # Team Comparison Table
+    # H2H Deep-Dive + Team Comparison Matrix
+    h2h_dd = compute_h2h_deep_dive(inn_summary_df, team1, team2, pm_venue)
     r1 = team_elo.get(team1, 1500.0)
     r2 = team_elo.get(team2, 1500.0)
     t1_hist = matches_df[(matches_df["team1"] == team1) | (matches_df["team2"] == team1)]
@@ -272,15 +372,23 @@ with tab1:
 
     ts1 = team_stats_df[team_stats_df["team_name"] == team1]
     ts2 = team_stats_df[team_stats_df["team_name"] == team2]
+    h2h_t1 = (h2h_dd["t1_wins"] / (h2h_dd["t1_wins"] + h2h_dd["t2_wins"])) if (h2h_dd["t1_wins"] + h2h_dd["t2_wins"]) > 0 else 0.5
 
-    pm_h2h = matches_df[
-        ((matches_df["team1"] == team1) & (matches_df["team2"] == team2)) |
-        ((matches_df["team1"] == team2) & (matches_df["team2"] == team1))
-    ]
-    h2h_t1 = (pm_h2h["winner"] == team1).mean() if len(pm_h2h) > 0 else 0.5
+    st.markdown(f"#### ⚔️ Head-to-Head & Team Comparison")
+    hm1, hm2, hm3, hm4 = st.columns(4)
+    hm1.metric("Overall H2H", f"{h2h_dd['t1_wins']}–{h2h_dd['t2_wins']}", delta=f"{h2h_dd['total']} total")
+    hm2.metric(f"Last {h2h_dd['l5_n']} H2H", f"{h2h_dd['t1_l5']}–{h2h_dd['t2_l5']}")
+    hm3.metric("At This Venue", f"{h2h_dd['venue_t1']}–{h2h_dd['venue_t2']}", delta=f"{h2h_dd['venue_n']} decided")
+    hm4.metric("Playoff Meetings", f"{h2h_dd['playoffs']}")
+    if h2h_dd["high_total"] and h2h_dd["low_total"]:
+        st.caption(f"Highest H2H total: **{h2h_dd['high_total']}** | Lowest full-innings H2H total: **{h2h_dd['low_total']}**")
 
     comp_df = pd.DataFrame({
-        "Metric": ["Elo Rating", "Last 5 Win %", "Last 10 Win %", "Avg 1st Inn Score", "Avg 2nd Inn Score", "1st Inn Runs/Wkt", "2nd Inn Runs/Wkt"],
+        "Metric": [
+            "Elo Rating", "Last 5 Win %", "Last 10 Win %",
+            "Avg 1st Inn Score", "Avg 2nd Inn Score",
+            "1st Inn Batting R/Wkt", "2nd Inn Batting R/Wkt",
+        ],
         team1: [
             f"{r1:.0f}", f"{t1_l5*100:.0f}%", f"{t1_l10*100:.0f}%",
             f"{ts1['avg_inn1_score'].iloc[0]}" if len(ts1) else "-",
@@ -296,36 +404,79 @@ with tab1:
             f"{ts2['inn2_rpw'].iloc[0]}" if len(ts2) else "-",
         ],
     })
-    st.markdown(f"#### ⚔️ Team Comparison (H2H: **{team1} {h2h_t1*100:.0f}%** across {len(pm_h2h)} matches)")
-    st.dataframe(comp_df, use_container_width=True, hide_index=True)
+    st.dataframe(comp_df, width="stretch", hide_index=True)
 
     st.divider()
+    st.markdown(f"#### 👥 Playing XI Strength (Era-Adjusted vs {era_rpo} RPO)")
+    xi_c1, xi_c2 = st.columns(2)
+    def_xi1 = [p for p in team_last_xi.get(team1, []) if p in all_players]
+    def_xi2 = [p for p in team_last_xi.get(team2, []) if p in all_players]
+    with xi_c1:
+        sel_xi1 = st.multiselect(f"{team1} Playing XI", all_players, default=def_xi1, key=f"xi1_{team1}")
+    with xi_c2:
+        sel_xi2 = st.multiselect(f"{team2} Playing XI", all_players, default=def_xi2, key=f"xi2_{team2}")
+
+    xi1_sum = summarize_xi(sel_xi1, bat_ratings, bowl_ratings)
+    xi2_sum = summarize_xi(sel_xi2, bat_ratings, bowl_ratings)
+    xm1, xm2, xm3, xm4 = st.columns(4)
+    xm1.metric(f"{team1} Bat (Top 7)", f"{xi1_sum['xi_bat']:+.2f}")
+    xm2.metric(f"{team1} Bowl (Top 5)", f"{xi1_sum['xi_bowl']:+.2f}")
+    xm3.metric(f"{team2} Bat (Top 7)", f"{xi2_sum['xi_bat']:+.2f}")
+    xm4.metric(f"{team2} Bowl (Top 5)", f"{xi2_sum['xi_bowl']:+.2f}")
+
     tc1, tc2 = st.columns(2)
     with tc1:
         toss_winner = st.radio("Toss Winner", [team1, team2], horizontal=True)
     with tc2:
         toss_decision = st.radio("Toss Decision", ["field", "bat"], horizontal=True)
 
-    if st.button("Predict Pre-Match Winner", type="primary", use_container_width=True):
+    if st.button("Predict Pre-Match Winner", type="primary", width="stretch"):
+        t1_chases_val = 1 if (
+            (toss_winner == team1 and toss_decision == "field")
+            or (toss_winner == team2 and toss_decision == "bat")
+        ) else 0
+        t1_v_chase_edge = (pm_v_chase - 0.5) * (1.0 if t1_chases_val == 1 else -1.0)
         pm_df = pd.DataFrame({
-            "team1": [team1], "team2": [team2], "venue_name": [pm_venue],
-            "t1_elo": [r1], "t2_elo": [r2], "elo_diff": [r1 - r2],
-            "t1_last5_win_pct": [t1_l5], "t2_last5_win_pct": [t2_l5],
-            "t1_last10_win_pct": [t1_l10], "t2_last10_win_pct": [t2_l10],
-            "form_diff_10": [t1_l10 - t2_l10], "h2h_t1_win_pct": [h2h_t1],
-            "venue_chase_win_pct": [pm_v_chase],
-            "toss_won_by_t1": [1 if toss_winner == team1 else 0],
-            "toss_decision_field": [1 if toss_decision == "field" else 0],
+            "elo_diff": [r1 - r2],
+            "form_diff_5": [t1_l5 - t2_l5],
+            "form_diff_10": [t1_l10 - t2_l10],
+            "h2h_diff": [h2h_t1 - 0.5],
+            "xi_bat_diff": [xi1_sum["xi_bat"] - xi2_sum["xi_bat"]],
+            "xi_bowl_diff": [xi1_sum["xi_bowl"] - xi2_sum["xi_bowl"]],
+            "t1_venue_chase_edge": [t1_v_chase_edge],
+            "toss_won_by_t1": [1.0 if toss_winner == team1 else -1.0],
+            "t1_chases": [float(t1_chases_val)],
         })
-        t1_prob = float(prematch_model.predict_proba(pm_df)[0][1])
-        st.subheader(f"{team1}: {t1_prob*100:.1f}%")
-        st.progress(t1_prob)
-        st.subheader(f"{team2}: {(1 - t1_prob)*100:.1f}%")
-        st.progress(1 - t1_prob)
-        st.caption("Model: HistGradientBoostingClassifier (Elo + Rolling Form + H2H + Venue) • ROC-AUC: 0.5401")
+        st.session_state["last_pm"] = {
+            "team1": team1, "team2": team2, "venue": pm_venue,
+            "prob": float(prematch_model.predict_proba(pm_df)[0][1]),
+            "drivers": explain_linear_prediction(prematch_model, pm_df, top_n=8),
+            "note": f"Toss: {toss_winner} ({toss_decision}) | XI Net Diff: {xi1_sum['xi_net'] - xi2_sum['xi_net']:+.2f}",
+        }
+
+    if "last_pm" in st.session_state:
+        lp = st.session_state["last_pm"]
+        st.subheader(f"{lp['team1']}: {lp['prob']*100:.1f}%")
+        st.progress(lp["prob"])
+        st.subheader(f"{lp['team2']}: {(1 - lp['prob'])*100:.1f}%")
+        st.progress(1 - lp["prob"])
+        st.caption(
+            f"Model: {pm_algo} (Elo + Form + H2H + Canonical Venue + Playing XI Ratings) • "
+            f"4-Yr Time-Split CV AUC: {pm_auc_lbl} | LogLoss: {pm_ll_lbl}"
+        )
+        if len(lp["drivers"]) > 0:
+            with st.expander("🧠 Why this prediction? (Exact Log-Odds Drivers)"):
+                st.dataframe(lp["drivers"], width="stretch", hide_index=True)
+        if st.button("📝 Log Pre-Match Prediction to Audit Trail", key="log_pm_btn"):
+            rid = log_prediction(
+                engine, stage="prematch", team1=lp["team1"], team2=lp["team2"],
+                venue_name=lp["venue"], model_name=pm_algo,
+                predicted_prob=lp["prob"], context_note=lp["note"],
+            )
+            st.success(f"Logged prediction #{rid} to `fact_prediction_log`.")
 
 # ==========================================================
-# TAB 2: 1ST INNINGS PAR SCORE PREDICTOR (0–19 OVERS, 0–5 BALLS)
+# TAB 2: 1ST INNINGS PAR SCORE & PLAYER PHASE EXPLORER
 # ==========================================================
 with tab2:
     st.subheader("1st Innings Projected Final Score")
@@ -348,11 +499,20 @@ with tab2:
     with ic4:
         i1_wickets = st.number_input("Wickets Fallen", min_value=0, max_value=9, value=0, key="i1_wkts")
 
-    if st.button("Project Final Score", type="primary", use_container_width=True):
+    im1, im2, im3 = st.columns(3)
+    with im1:
+        i1_l12_runs = st.number_input("Runs (Last 2 Ov)", min_value=0, max_value=72, value=min(int(i1_score), 16), key="i1_l12r")
+    with im2:
+        i1_l12_wkts = st.number_input("Wickets (Last 2 Ov)", min_value=0, max_value=int(i1_wickets), value=0, key="i1_l12w")
+    with im3:
+        i1_part = st.number_input("Current Partnership Runs", min_value=0, max_value=int(i1_score), value=min(int(i1_score), 20), key="i1_part")
+
+    if st.button("Project Final Score", type="primary", width="stretch"):
         b_bowled = i1_ov * 6 + i1_ball
         b_left = 120 - b_bowled
         w_left = 10 - i1_wickets
         curr_rr = (i1_score * 6) / b_bowled if b_bowled > 0 else 0.0
+        i1_phase = 0 if i1_ov <= 5 else (1 if i1_ov <= 14 else 2)
 
         i1_df = pd.DataFrame({
             "batting_team": [i1_team],
@@ -361,26 +521,175 @@ with tab2:
             "balls_left": [b_left],
             "wickets_left": [w_left],
             "crr": [curr_rr],
+            "phase": [i1_phase],
+            "last_12_runs": [i1_l12_runs],
+            "last_12_wkts": [i1_l12_wkts],
+            "partnership_runs": [i1_part],
         })
 
-        proj = float(innings1_model.predict(i1_df)[0])
+        raw_proj = float(innings1_model.predict(i1_df)[0])
+        if b_bowled < 18:
+            alpha = b_bowled / 18.0
+            proj = (1.0 - alpha) * v_par + alpha * raw_proj
+        else:
+            proj = raw_proj
         proj_score = max(int(round(proj)), i1_score)
         diff_par = proj_score - v_par
 
+        st.session_state["last_i1"] = {
+            "team": i1_team, "venue": i1_venue, "score": proj_score,
+            "v_par": v_par, "curr_rr": curr_rr, "b_bowled": b_bowled,
+            "note": f"{i1_score}/{i1_wickets} @ {i1_ov}.{i1_ball} ov | L2O: {i1_l12_runs}/{i1_l12_wkts}",
+        }
+
+    if "last_i1" in st.session_state:
+        li = st.session_state["last_i1"]
         st.divider()
         r1, r2, r3, r4 = st.columns(4)
-        r1.metric("Projected Final Score", f"{proj_score}")
-        r2.metric("Expected Range (±16)", f"{max(i1_score, proj_score - 16)} – {proj_score + 16}")
-        r3.metric("Venue Avg 1st Inn", f"{v_par:.1f}", delta=f"{diff_par:+.1f} vs Par")
-        r4.metric("Current Run Rate", f"{curr_rr:.2f}")
+        r1.metric("Projected Final Score", f"{li['score']}")
+        r2.metric(f"Expected Range (±{i1_band})", f"{max(0, li['score'] - i1_band)} – {li['score'] + i1_band}")
+        r3.metric("Venue Avg 1st Inn", f"{li['v_par']:.1f}", delta=f"{li['score'] - li['v_par']:+.1f} vs Par")
+        r4.metric("Current Run Rate", f"{li['curr_rr']:.2f}")
+        if li["b_bowled"] < 18:
+            st.caption(
+                f"Under 3 overs bowled: projection blends {(1 - li['b_bowled']/18.0)*100:.0f}% venue par "
+                f"with {li['b_bowled']/18.0*100:.0f}% ML model output."
+            )
+        if st.button("📝 Log 1st Innings Projection", key="log_i1_btn"):
+            rid = log_prediction(
+                engine, stage="innings1", team1=li["team"], team2="",
+                venue_name=li["venue"], model_name=i1_meta.get("algorithm", "HistGradientBoostingRegressor"),
+                predicted_score=li["score"], context_note=li["note"],
+            )
+            st.success(f"Logged projection #{rid} to `fact_prediction_log`.")
 
-        if b_bowled < 18:
-            st.caption("Note: Under 3 overs bowled, projection blends heavily with historical team/venue baseline.")
+    st.divider()
+    st.markdown("#### 📊 Player Phase Profile (Powerplay / Middle / Death)")
+    default_idx = all_players.index("V Kohli") if "V Kohli" in all_players else 0
+    prof_player = st.selectbox("Select Player", all_players, index=default_idx, key="phase_player")
+    bat_ph, bowl_ph = get_player_phase_profile(engine, prof_player)
+    pp_c1, pp_c2 = st.columns(2)
+    with pp_c1:
+        st.markdown("**Batting by Phase**")
+        if len(bat_ph) > 0:
+            st.dataframe(bat_ph, width="stretch", hide_index=True)
+        else:
+            st.caption("No IPL batting deliveries recorded.")
+    with pp_c2:
+        st.markdown("**Bowling by Phase**")
+        if len(bowl_ph) > 0:
+            st.dataframe(bowl_ph, width="stretch", hide_index=True)
+        else:
+            st.caption("No IPL bowling deliveries recorded.")
 
 # ==========================================================
-# TAB 3: 2ND INNINGS LIVE CHASE PREDICTOR (0–19 OVERS, 0–5 BALLS)
+# TAB 3: INNINGS BREAK (TARGET ANALYSIS & STRATEGY)
 # ==========================================================
 with tab3:
+    st.subheader("Innings Break — Target Analysis & Chase Strategy")
+    ib1, ib2, ib3 = st.columns([1, 1, 1.3])
+    with ib1:
+        ib_def = st.selectbox("Team Batting 1st (Defending)", teams, index=0, key="ib_def")
+    with ib2:
+        ib_ch = st.selectbox("Team Batting 2nd (Chasing)", [t for t in teams if t != ib_def], index=0, key="ib_ch")
+    with ib3:
+        ib_venue = st.selectbox("Venue / Stadium", venues, key="ib_venue")
+
+    ib_s1, ib_s2, ib_s3 = st.columns([1, 1, 1.2])
+    with ib_s1:
+        ib_inn1_score = st.number_input("1st Innings Final Score", min_value=20, max_value=350, value=185, key="ib_sc")
+    with ib_s2:
+        ib_toss = st.checkbox("Chasing team won the toss?", value=True, key="ib_toss")
+    with ib_s3:
+        st.write("")
+        ib_target = int(ib_inn1_score) + 1
+        st.metric("Target to Chase", f"{ib_target}")
+
+    diff = compute_target_difficulty(inn_summary_df, ib_venue, ib_target)
+    ib_rrr = ib_target / 20.0
+    delta_par = ib_inn1_score - diff["scope_avg"]
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Required Run Rate", f"{ib_rrr:.2f}")
+    m2.metric("vs. Par Score", f"{delta_par:+.1f}", delta=f"Avg {diff['scope_avg']:.1f}")
+    m3.metric("Target Percentile", f"{diff['percentile']:.0f}th", delta=diff["pct_scope"])
+    m4.metric("Difficulty Rating", diff["difficulty_label"])
+
+    st.info(
+        f"📈 **Historical Chase Record for Targets {ib_target - 10}–{ib_target + 10}** ({diff['band_scope']}): "
+        f"**{diff['band_wins']} / {diff['band_n']} chased ({diff['band_pct']:.1f}%)**"
+    )
+
+    ib_weather = fetch_weather(ib_venue)
+    if ib_weather:
+        st.caption(
+            f"Live conditions at {ib_venue}: **{ib_weather['temp']}°C** | Humidity **{ib_weather['humidity']}%** | "
+            f"Dew Risk **{ib_weather['dew_risk']}** | Wind **{ib_weather['wind_speed']} km/h {ib_weather['wind_dir']}** | "
+            f"Rain **{ib_weather['rain_prob']}%**"
+        )
+
+    # Opening chase win probability at 0.0 overs (after 1 ball equiv / start state)
+    ib_recent = matches_df[(matches_df["team1"] == ib_ch) | (matches_df["team2"] == ib_ch)].head(5)
+    ib_l5 = float((ib_recent["winner"] == ib_ch).mean()) if len(ib_recent) > 0 else 0.5
+    ib_h2h_df = matches_df[
+        ((matches_df["team1"] == ib_ch) & (matches_df["team2"] == ib_def)) |
+        ((matches_df["team1"] == ib_def) & (matches_df["team2"] == ib_ch))
+    ]
+    ib_h2h = float((ib_h2h_df["winner"] == ib_ch).mean()) if len(ib_h2h_df) > 0 else 0.5
+    _, _, _, _, _, _, ib_v_chase = venue_chase_breakdown(all_matches_df, ib_venue)
+
+    ib_feat = pd.DataFrame({
+        "batting_team": [ib_ch], "venue_name": [ib_venue],
+        "runs_left": [ib_target], "balls_left": [120],
+        "wickets_left": [10], "target": [ib_target],
+        "crr": [0.0], "rrr": [ib_rrr],
+        "team_last_5_win_pct": [ib_l5], "h2h_win_pct": [ib_h2h],
+        "venue_chase_win_pct": [ib_v_chase],
+        "toss_won_by_chaser": [1 if ib_toss else 0],
+        "phase": [0], "last_12_runs": [0], "last_12_wkts": [0], "partnership_runs": [0],
+    })
+    open_wp = float(chase_model.predict_proba(ib_feat)[0][1])
+
+    st.markdown("#### 🔮 Opening 2nd-Innings Win Probability")
+    st.subheader(f"{ib_ch} (Chasing): {open_wp*100:.1f}%")
+    st.progress(open_wp)
+    st.subheader(f"{ib_def} (Defending): {(1 - open_wp)*100:.1f}%")
+    st.progress(1 - open_wp)
+    if st.button("📝 Log Innings-Break Prediction", key="log_ib_btn"):
+        rid = log_prediction(
+            engine, stage="innings_break", team1=ib_ch, team2=ib_def,
+            venue_name=ib_venue, model_name=ch_meta.get("algorithm", "LogisticRegression"),
+            predicted_prob=open_wp,
+            context_note=f"Target {ib_target} | RRR {ib_rrr:.2f} | {diff['difficulty_label']}",
+        )
+        st.success(f"Logged innings-break prediction #{rid} to `fact_prediction_log`.")
+
+    # Phase target blueprint for the chasing team
+    pp_goal = int(round(ib_target * 0.28))
+    mid_goal = int(round(ib_target * 0.44))
+    death_goal = ib_target - pp_goal - mid_goal
+    st.markdown("**Illustrative Phase Target Blueprint (28% / 44% / 28%)**")
+    st.dataframe(pd.DataFrame([
+        {"Phase": "Powerplay (1-6)", "Target Runs": pp_goal, "Req RR": round(pp_goal / 6.0, 2)},
+        {"Phase": "Middle (7-15)", "Target Runs": mid_goal, "Req RR": round(mid_goal / 9.0, 2)},
+        {"Phase": "Death (16-20)", "Target Runs": death_goal, "Req RR": round(death_goal / 5.0, 2)},
+    ]), width="stretch", hide_index=True)
+
+# ==========================================================
+# TAB 4: 2ND INNINGS LIVE CHASE PREDICTOR & MATCHUP CARD
+# ==========================================================
+with tab4:
+    with st.expander("📡 Live Match Feed (Optional CricAPI)", expanded=False):
+        if not get_api_key():
+            st.caption("No `CRICAPI_KEY` set in `.env` — manual mode is active. Add a free key from cricapi.com to see live T20/IPL matches here.")
+        else:
+            live_matches = fetch_current_ipl_matches()
+            if live_matches:
+                for lm in live_matches[:5]:
+                    st.write(f"**{lm['name']}** — {lm['status']} (*{lm['venue']}*)")
+            else:
+                st.caption("No active T20/IPL matches returned right now.")
+
     col1, col2, col3_v = st.columns([1, 1, 1.3])
     with col1:
         batting_team = st.selectbox("Batting Team (Chasing)", teams, index=0, key="chase_bat")
@@ -389,7 +698,7 @@ with tab3:
     with col3_v:
         venue = st.selectbox("Venue / Stadium", venues, key="chase_venue")
 
-    weather_c = get_live_weather(venue)
+    weather_c = fetch_weather(venue)
     recent_bat = matches_df[(matches_df["team1"] == batting_team) | (matches_df["team2"] == batting_team)].head(5)
     team_last_5 = (recent_bat["winner"] == batting_team).mean() if len(recent_bat) > 0 else 0.5
     h2h = matches_df[
@@ -397,17 +706,7 @@ with tab3:
         ((matches_df["team1"] == bowling_team) & (matches_df["team2"] == batting_team))
     ]
     h2h_pct = (h2h["winner"] == batting_team).mean() if len(h2h) > 0 else 0.5
-
-    vc_all = all_matches_df[all_matches_df["venue_name"] == venue]
-    vc_dec = vc_all[vc_all["winner"].notna()]
-    vc_bat1 = int(vc_dec.apply(
-        lambda r: (
-            (r["toss_winner"] == r["winner"] and str(r["toss_decision"]).lower() == "bat") or
-            (r["toss_winner"] != r["winner"] and str(r["toss_decision"]).lower() == "field")
-        ),
-        axis=1
-    ).sum()) if len(vc_dec) > 0 else 0
-    venue_chase_pct = ((len(vc_dec) - vc_bat1) / len(vc_dec)) if len(vc_dec) > 0 else 0.52
+    _, _, _, _, _, _, venue_chase_pct = venue_chase_breakdown(all_matches_df, venue)
 
     c1, c2, c3, c4 = st.columns(4)
     c1.metric(f"{batting_team} Last 5", f"{team_last_5*100:.0f}%")
@@ -416,13 +715,28 @@ with tab3:
     c4.metric("Live Dew Risk", weather_c["dew_risk"] if weather_c else "N/A")
 
     toss_won = st.checkbox("Chasing team won the toss?", value=True, key="chase_toss")
-    striker = st.selectbox("Key Batter on Strike (IPL Chase + Global Recent Form)", players_df["player_name"].tolist())
-    striker_row = players_df[players_df["player_name"] == striker].iloc[0]
+    mk1, mk2 = st.columns(2)
+    with mk1:
+        striker = st.selectbox("Key Batter on Strike", players_df["player_name"].tolist(), key="chase_striker")
+    with mk2:
+        b_default = bowlers.index("JJ Bumrah") if "JJ Bumrah" in bowlers else 0
+        active_bowler = st.selectbox("Bowler Operating", bowlers, index=b_default, key="chase_bowler")
 
+    striker_row = players_df[players_df["player_name"] == striker].iloc[0]
     st.info(
         f"🎯 **{striker} IPL Chase Record:** **{int(striker_row['runs']):,} runs** | "
         f"SR: **{striker_row['sr']}** ({int(striker_row['balls']):,} legal balls)"
     )
+
+    mu = get_matchup(engine, striker, active_bowler)
+    if mu:
+        st.warning(
+            f"🥊 **Matchup ({striker} vs {active_bowler}):** **{mu['runs']} runs** off **{mu['balls']} balls** | "
+            f"Dismissals: **{mu['dismissals']}** | SR: **{mu['sr']}** | Dot %: **{mu['dot_pct']}%** | "
+            f"4s/6s: **{mu['fours']}/{mu['sixes']}**"
+        )
+    else:
+        st.caption(f"No prior IPL delivery matchup between {striker} and {active_bowler}.")
 
     g_match = global_df[global_df["player_name"] == striker]
     if len(g_match) > 0:
@@ -446,32 +760,245 @@ with tab3:
     with c_wk:
         wickets = st.number_input("Wickets", min_value=0, max_value=9, value=0)
 
-    if st.button("Predict Live Chase Probability", type="primary", use_container_width=True):
+    cm1, cm2, cm3 = st.columns(3)
+    with cm1:
+        ch_l12_runs = st.number_input("Runs (Last 2 Ov)", min_value=0, max_value=72, value=min(int(score), 16), key="ch_l12r")
+    with cm2:
+        ch_l12_wkts = st.number_input("Wickets (Last 2 Ov)", min_value=0, max_value=int(wickets), value=0, key="ch_l12w")
+    with cm3:
+        ch_part = st.number_input("Current Partnership Runs", min_value=0, max_value=int(score), value=min(int(score), 20), key="ch_part")
+
+    if st.button("Predict Live Chase Probability", type="primary", width="stretch"):
         balls_bowled = ov_comp * 6 + bl_in_ov
         runs_left = max(target - score, 0)
         balls_left = 120 - balls_bowled
         wickets_left = 10 - wickets
         crr = (score * 6) / balls_bowled if balls_bowled > 0 else 0.0
         rrr = (runs_left * 6) / balls_left
+        ch_phase = 0 if ov_comp <= 5 else (1 if ov_comp <= 14 else 2)
 
-        input_df = pd.DataFrame({
-            "batting_team": [batting_team], "venue_name": [venue],
-            "runs_left": [runs_left], "balls_left": [balls_left],
-            "wickets_left": [wickets_left], "target": [target],
-            "crr": [crr], "rrr": [rrr],
-            "team_last_5_win_pct": [team_last_5], "h2h_win_pct": [h2h_pct],
-            "venue_chase_win_pct": [venue_chase_pct],
-            "toss_won_by_chaser": [1 if toss_won else 0],
-        })
+        if runs_left == 0:
+            win_prob = 1.0
+            drivers = pd.DataFrame()
+        else:
+            input_df = pd.DataFrame({
+                "batting_team": [batting_team], "venue_name": [venue],
+                "runs_left": [runs_left], "balls_left": [balls_left],
+                "wickets_left": [wickets_left], "target": [target],
+                "crr": [crr], "rrr": [rrr],
+                "team_last_5_win_pct": [team_last_5], "h2h_win_pct": [h2h_pct],
+                "venue_chase_win_pct": [venue_chase_pct],
+                "toss_won_by_chaser": [1 if toss_won else 0],
+                "phase": [ch_phase], "last_12_runs": [ch_l12_runs],
+                "last_12_wkts": [ch_l12_wkts], "partnership_runs": [ch_part],
+            })
+            win_prob = float(chase_model.predict_proba(input_df)[0][1])
+            drivers = explain_linear_prediction(chase_model, input_df, top_n=8)
 
-        win_prob = float(chase_model.predict_proba(input_df)[0][1])
+        st.session_state["last_ch"] = {
+            "batting": batting_team, "bowling": bowling_team, "venue": venue,
+            "prob": win_prob, "runs_left": runs_left, "balls_left": balls_left,
+            "crr": crr, "rrr": rrr, "drivers": drivers,
+            "note": f"Target {target} | {score}/{wickets} @ {ov_comp}.{bl_in_ov} ov | L2O: {ch_l12_runs}/{ch_l12_wkts}",
+        }
+
+    if "last_ch" in st.session_state:
+        lc = st.session_state["last_ch"]
         st.divider()
         m1, m2, m3 = st.columns(3)
-        m1.metric("Runs Needed", f"{runs_left} in {balls_left} balls")
-        m2.metric("Current Run Rate", f"{crr:.2f}")
-        m3.metric("Required Run Rate", f"{rrr:.2f}")
+        m1.metric("Runs Needed", f"{lc['runs_left']} in {lc['balls_left']} balls")
+        m2.metric("Current Run Rate", f"{lc['crr']:.2f}")
+        m3.metric("Required Run Rate", f"{lc['rrr']:.2f}")
+        if lc["runs_left"] == 0:
+            st.success(f"🏆 **{lc['batting']}** have reached the target!")
+        st.subheader(f"{lc['batting']}: {lc['prob']*100:.1f}%")
+        st.progress(lc["prob"])
+        st.subheader(f"{lc['bowling']}: {(1 - lc['prob'])*100:.1f}%")
+        st.progress(1 - lc["prob"])
+        if len(lc["drivers"]) > 0:
+            with st.expander("🧠 Why this chase probability? (Exact Log-Odds Drivers)"):
+                st.dataframe(lc["drivers"], width="stretch", hide_index=True)
+        if st.button("📝 Log Live Chase Prediction", key="log_ch_btn"):
+            rid = log_prediction(
+                engine, stage="chase_live", team1=lc["batting"], team2=lc["bowling"],
+                venue_name=lc["venue"], model_name=ch_meta.get("algorithm", "LogisticRegression"),
+                predicted_prob=lc["prob"], context_note=lc["note"],
+            )
+            st.success(f"Logged live chase prediction #{rid} to `fact_prediction_log`.")
 
-        st.subheader(f"{batting_team}: {win_prob*100:.1f}%")
-        st.progress(win_prob)
-        st.subheader(f"{bowling_team}: {(1 - win_prob)*100:.1f}%")
-        st.progress(1 - win_prob)
+# ==========================================================
+# TAB 5: POST-MATCH REPLAY, WIN PROB CURVE & TURNING POINTS
+# ==========================================================
+with tab5:
+    st.subheader("Post-Match Replay & Win Probability Turning Points (2008–2026)")
+    seasons = sorted(match_catalog_df["season"].astype(str).unique().tolist(), reverse=True)
+    pm_col1, pm_col2 = st.columns([0.8, 2.2])
+    with pm_col1:
+        sel_season = st.selectbox("Season", seasons, index=0, key="rep_season")
+    s_matches = match_catalog_df[match_catalog_df["season"].astype(str) == sel_season].copy()
+
+    def _fmt_match(row) -> str:
+        dl = " [D/L]" if pd.notna(row["method"]) else ""
+        stage = f" • {row['stage']}" if row["stage"] and row["stage"] != "League" else ""
+        return f"{row['match_date']} | {row['team1']} vs {row['team2']}{stage}{dl} (#{row['match_id']})"
+
+    s_matches["label"] = s_matches.apply(_fmt_match, axis=1)
+    with pm_col2:
+        sel_label = st.selectbox("Select Match", s_matches["label"].tolist(), key="rep_match")
+
+    m_sel = s_matches[s_matches["label"] == sel_label].iloc[0]
+    replay = get_match_replay(engine, all_matches_df, int(m_sel["match_id"]), chase_model)
+
+    if not replay:
+        st.warning("No ball-by-ball deliveries found for this match.")
+    else:
+        scores = replay["scores"]
+        s1_txt = f"{scores.loc[1, 'team']}: {int(scores.loc[1, 'runs'])}/{int(scores.loc[1, 'wkts'])}" if 1 in scores.index else "N/A"
+        s2_txt = f"{scores.loc[2, 'team']}: {int(scores.loc[2, 'runs'])}/{int(scores.loc[2, 'wkts'])}" if 2 in scores.index else "N/A"
+        if m_sel["result_type"] == "tie":
+            res_txt = f"{m_sel['winner']} won Super Over (Tie)"
+        elif m_sel["result_type"] == "no result":
+            res_txt = "No Result"
+        else:
+            dl_tag = " (D/L)" if pd.notna(m_sel["method"]) else ""
+            res_txt = f"{m_sel['winner']} won by {int(m_sel['result_margin'])} {m_sel['result_type']}{dl_tag}"
+
+        k1, k2, k3 = st.columns(3)
+        k1.metric("1st Innings", s1_txt)
+        k2.metric("2nd Innings", s2_txt)
+        k3.metric("Player of the Match", m_sel["player_of_match"] or "N/A")
+        st.success(f"🏆 **Result:** {res_txt} — *{m_sel['venue_name']} ({m_sel['stage']})*")
+
+        if replay["best_over"]:
+            bo = replay["best_over"]
+            st.caption(
+                f"⚡ **Most Impactful Chase Over:** Over **{bo['over']}** "
+                f"({bo['runs']} runs, {bo['wkts']} wkts, net win-prob swing **{bo['swing']:+.1f}%**)"
+            )
+
+        if len(replay["wp_df"]) > 0:
+            chaser_name = scores.loc[2, "team"]
+            st.markdown(f"#### 📈 2nd Innings Win Probability Curve ({chaser_name} Chasing)")
+            chart_df = replay["wp_df"].set_index("over_ball")[["chaser_wp_pct"]].rename(
+                columns={"chaser_wp_pct": f"{chaser_name} Win %"}
+            )
+            st.line_chart(chart_df, height=260)
+
+        if len(replay["turning_points"]) > 0:
+            st.markdown("#### 🔥 Top 3 Turning Points (Biggest Win-Probability Swings)")
+            st.dataframe(replay["turning_points"], width="stretch", hide_index=True)
+
+        st.markdown("#### ⏱️ Phase-by-Phase Breakdown")
+        st.dataframe(replay["phase_df"], width="stretch", hide_index=True)
+
+        pb1, pb2, pb3 = st.columns(3)
+        with pb1:
+            st.markdown("**Top Partnerships**")
+            st.dataframe(replay["partnerships_df"], width="stretch", hide_index=True)
+        with pb2:
+            st.markdown("**Top Batters**")
+            st.dataframe(replay["top_batters"], width="stretch", hide_index=True)
+        with pb3:
+            st.markdown("**Top Bowlers**")
+            st.dataframe(replay["top_bowlers"], width="stretch", hide_index=True)
+
+# ==========================================================
+# TAB 6: PREDICTION AUDIT LOG, CALIBRATION & EXPLAINABILITY
+# ==========================================================
+with tab6:
+    st.subheader("Prediction Audit Log & Model Explainability")
+
+    log_df = load_prediction_log(engine)
+    summary = compute_log_summary(log_df)
+
+    lk1, lk2, lk3, lk4, lk5 = st.columns(5)
+    lk1.metric("Logged Predictions", f"{summary['total']}")
+    lk2.metric("Resolved", f"{summary['resolved']}")
+    lk3.metric("Hit Rate", f"{summary['hit_rate']:.1f}%" if summary["hit_rate"] is not None else "—")
+    lk4.metric("Live Brier Score", f"{summary['brier']:.4f}" if summary["brier"] is not None else "—")
+    lk5.metric("1st-Inn MAE", f"{summary['score_mae']:.1f}" if summary["score_mae"] is not None else "—")
+
+    unresolved = log_df[log_df["actual_outcome"].isna()] if len(log_df) > 0 else pd.DataFrame()
+    if len(unresolved) > 0:
+        with st.expander("✅ Resolve an Actual Outcome", expanded=False):
+            opts = {
+                f"#{int(r['id'])} | {r['stage']} | {r['team1']} vs {r['team2']} ({r['context_note']})": int(r["id"])
+                for _, r in unresolved.iterrows()
+            }
+            pick = st.selectbox("Select Logged Prediction", list(opts.keys()), key="res_pick")
+            actual_txt = st.text_input(
+                "Actual Outcome (winning team name for win-prob logs, or final numeric score for 1st-inn logs)",
+                key="res_actual",
+            )
+            if st.button("Save Outcome", key="res_save_btn") and actual_txt.strip():
+                resolve_prediction(engine, opts[pick], actual_txt.strip())
+                st.success("Outcome saved and scored!")
+                st.rerun()
+
+    st.markdown("#### 📋 Recent Logged Predictions")
+    if len(log_df) > 0:
+        st.dataframe(log_df, width="stretch", hide_index=True)
+    else:
+        st.caption("No predictions logged yet. Run a prediction in Tabs 1–4 and click **Log Prediction** to start tracking live accuracy.")
+
+    st.divider()
+    st.markdown("#### 🧠 Global Model Feature Drivers (Standardized Weights)")
+    ex1, ex2 = st.columns(2)
+    with ex1:
+        st.markdown("**Pre-Match Model (Top Drivers)**")
+        pm_coef = get_global_coefficients(prematch_model, top_n=10, numeric_only=True)
+        if len(pm_coef) > 0:
+            st.bar_chart(pm_coef.set_index("Feature")["Weight"], height=260)
+            st.dataframe(pm_coef, width="stretch", hide_index=True)
+    with ex2:
+        st.markdown("**Live Chase v2 Model (Top Numeric Drivers)**")
+        ch_coef = get_global_coefficients(chase_model, top_n=10, numeric_only=True)
+        if len(ch_coef) > 0:
+            st.bar_chart(ch_coef.set_index("Feature")["Weight"], height=260)
+            st.dataframe(ch_coef, width="stretch", hide_index=True)
+
+    st.divider()
+    st.markdown("#### 🎯 Out-of-Sample Calibration Curves (2023–2026 Time-Split)")
+    cal = load_calibration_data()
+    if cal:
+        cal1, cal2 = st.columns(2)
+        with cal1:
+            ch_c = cal.get("chase_v2", {})
+            if ch_c:
+                cdf = pd.DataFrame({
+                    "Predicted %": [round(x * 100, 1) for x in ch_c["predicted"]],
+                    "Actual Win %": [round(x * 100, 1) for x in ch_c["actual"]],
+                    "Perfect": [round(x * 100, 1) for x in ch_c["predicted"]],
+                }).set_index("Predicted %")
+                st.markdown(f"**Live Chase v2** (`n = {ch_c['n_samples']:,}` deliveries)")
+                st.line_chart(cdf, height=250)
+                st.caption("Close fit above 55%; modern 2023–26 chasers outperform older baselines when trailing (under 50%).")
+        with cal2:
+            pm_c = cal.get("prematch", {})
+            if pm_c:
+                pdf = pd.DataFrame({
+                    "Predicted %": [round(x * 100, 1) for x in pm_c["predicted"]],
+                    "Actual Win %": [round(x * 100, 1) for x in pm_c["actual"]],
+                    "Perfect": [round(x * 100, 1) for x in pm_c["predicted"]],
+                }).set_index("Predicted %")
+                st.markdown(f"**Pre-Match** (`n = {pm_c['n_samples']:,}` matches)")
+                st.line_chart(pdf, height=250)
+                st.caption("Tight probability spread (44–53%) reflects genuine pre-match uncertainty before a ball is bowled.")
+
+    st.divider()
+    st.markdown("#### 📈 Verified Validation Summary (`src/model_metrics.json`)")
+    if metrics:
+        rows = []
+        for k, v in metrics.items():
+            rows.append({
+                "Model": k,
+                "Algorithm": v.get("algorithm", ""),
+                "4-Yr CV Acc": v.get("cv_time_accuracy", "—"),
+                "4-Yr CV AUC": v.get("cv_time_roc_auc", "—"),
+                "4-Yr CV LogLoss": v.get("cv_time_logloss", "—"),
+                "4-Yr CV Brier": v.get("cv_time_brier", "—"),
+                "4-Yr CV MAE": v.get("cv_time_mae", "—"),
+                "4-Yr CV R²": v.get("cv_time_r2", "—"),
+            })
+        st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
+    st.caption("Configure `CRICAPI_KEY` in `.env` (see `.env.example`) to enable optional live match feed in Tab 4.")
