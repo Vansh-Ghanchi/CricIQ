@@ -1650,34 +1650,55 @@ with tab8:
 
     st.divider()
     st.markdown("#### 🔥 Phase × Bowling-Type Matchup Heatmap (Where Is a Batter Weak?)")
-    hm_default = all_players.index("V Kohli") if "V Kohli" in all_players else 0
-    hm_player = st.selectbox("Select Batter for Tactical Matchup Plan", all_players, index=hm_default, key="sc_hm_bat")
-    hm_df = get_batter_phase_bowling_type_matrix(engine, hm_player)
+    hm_c1, hm_c2 = st.columns([1.2, 1])
+    with hm_c1:
+        hm_default = all_players.index("V Kohli") if "V Kohli" in all_players else 0
+        hm_player = st.selectbox("Select Batter for Tactical Matchup Plan", all_players, index=hm_default, key="sc_hm_bat")
+    with hm_c2:
+        hm_window_opts = [
+            ("All-Time (2008–2026)", None, None),
+            ("Modern IPL (2020–2026)", 2020, 2026),
+            ("Impact-Sub Era (2023–2026)", 2023, 2026),
+            *[(f"Season {yr}", yr, yr) for yr in wpa_years],
+        ]
+        hm_win = st.selectbox("Year / Era Filter", hm_window_opts, format_func=lambda x: x[0], index=0, key="sc_hm_win")
+
+    hm_df, hm_meta = get_batter_phase_bowling_type_matrix(engine, hm_player, min_year=hm_win[1], max_year=hm_win[2])
     if len(hm_df) > 0:
+        yr_span = (
+            f"{hm_meta['first_yr']}"
+            if hm_meta["first_yr"] == hm_meta["last_yr"]
+            else f"{hm_meta['first_yr']}–{hm_meta['last_yr']}"
+        )
+        st.caption(
+            f"📅 **Actual Data Coverage for {hm_player}:** **{yr_span}** | "
+            f"**{hm_meta['matches']}** matches | **{hm_meta['total_balls']:,}** verified Pace/Spin balls faced."
+        )
         hm_rect = (
             alt.Chart(hm_df)
             .mark_rect(cornerRadius=4)
             .encode(
-                x=alt.X("Bowling Type:N", title="Bowling Type"),
+                x=alt.X("Bowling Type:N", title="Bowling Type", axis=alt.Axis(labelAngle=0)),
                 y=alt.Y("Phase:N", sort=["Powerplay (1-6)", "Middle (7-15)", "Death (16-20)"], title="Phase"),
                 color=alt.Color(
                     "SR:Q",
                     title="Strike Rate",
-                    scale=alt.Scale(scheme="redyellowgreen", domain=[95, 190]),
+                    scale=alt.Scale(scheme="redyellowgreen", domain=[90, 190], clamp=True),
                 ),
                 tooltip=["Phase", "Bowling Type", "Runs", "Balls", "Outs", "Avg", "SR", "Dot %", "Boundary %"],
             )
         )
         hm_text = (
             alt.Chart(hm_df)
-            .mark_text(fontSize=12, fontWeight="bold", color="#0F172A")
+            .mark_text(fontSize=12, fontWeight="bold")
             .encode(
                 x=alt.X("Bowling Type:N"),
                 y=alt.Y("Phase:N", sort=["Powerplay (1-6)", "Middle (7-15)", "Death (16-20)"]),
                 text="Label:N",
+                color=alt.Color("TextColor:N", scale=None, legend=None),
             )
         )
         st.altair_chart((hm_rect + hm_text).properties(height=240), width="stretch")
-        st.dataframe(hm_df.drop(columns=["Label"]), width="stretch", hide_index=True)
+        st.dataframe(hm_df.drop(columns=["Label", "TextColor"]), width="stretch", hide_index=True)
     else:
-        st.caption(f"No verified Pace/Spin deliveries faced by {hm_player} yet.")
+        st.caption(f"No verified Pace/Spin deliveries faced by {hm_player} in **{hm_win[0]}**.")

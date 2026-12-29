@@ -339,9 +339,26 @@ def build_opposition_dossier_markdown(
     return "\n".join(lines) + "\n"
 
 
-def get_batter_phase_bowling_type_matrix(engine, batter_name: str) -> pd.DataFrame:
-    """Phase (PP / Middle / Death) x Bowling Type (Pace / Spin) matchup matrix for a batter."""
-    df = pd.read_sql(text("""
+def get_batter_phase_bowling_type_matrix(
+    engine,
+    batter_name: str,
+    min_year: int | None = None,
+    max_year: int | None = None,
+) -> tuple[pd.DataFrame, dict]:
+    """Phase (PP / Middle / Death) x Bowling Type (Pace / Spin) matchup matrix for a batter.
+
+    Returns (matrix_df, meta_dict) where meta_dict reports actual season range, matches & balls covered.
+    """
+    where_yr = ""
+    params: dict = {"pname": batter_name}
+    if min_year is not None:
+        where_yr += " AND CAST(LEFT(m.season, 4) AS INT) >= :min_yr"
+        params["min_yr"] = int(min_year)
+    if max_year is not None:
+        where_yr += " AND CAST(LEFT(m.season, 4) AS INT) <= :max_yr"
+        params["max_yr"] = int(max_year)
+
+    df = pd.read_sql(text(f"""
         SELECT
             CASE
                 WHEN d.over_num <= 5 THEN 'Powerplay (1-6)'
@@ -361,14 +378,37 @@ def get_batter_phase_bowling_type_matrix(engine, batter_name: str) -> pd.DataFra
             ) AS dots,
             COUNT(*) FILTER (WHERE d.runs_batter IN (4, 6)) AS boundaries
         FROM fact_delivery d
+        JOIN fact_match m ON d.match_id = m.match_id
         JOIN dim_player bat ON d.batter_id = bat.player_id
         JOIN dim_player bowl ON d.bowler_id = bowl.player_id
         JOIN dim_player_meta pm ON bowl.player_name = pm.player_name
-        WHERE d.innings IN (1, 2) AND bat.player_name = :pname
+        WHERE d.innings IN (1, 2) AND bat.player_name = :pname {where_yr}
         GROUP BY 1, 2
-    """), engine, params={"pname": batter_name})
+    """), engine, params=params)
+
+    meta_row = pd.read_sql(text(f"""
+        SELECT
+            MIN(CAST(LEFT(m.season, 4) AS INT)) AS first_yr,
+            MAX(CAST(LEFT(m.season, 4) AS INT)) AS last_yr,
+            COUNT(DISTINCT d.match_id) AS matches,
+            COUNT(*) FILTER (WHERE d.extras_type IS NULL OR d.extras_type NOT LIKE '%wides%') AS total_balls
+        FROM fact_delivery d
+        JOIN fact_match m ON d.match_id = m.match_id
+        JOIN dim_player bat ON d.batter_id = bat.player_id
+        JOIN dim_player bowl ON d.bowler_id = bowl.player_id
+        JOIN dim_player_meta pm ON bowl.player_name = pm.player_name
+        WHERE d.innings IN (1, 2) AND bat.player_name = :pname {where_yr}
+    """), engine, params=params).iloc[0]
+
+    meta = {
+        "first_yr": int(meta_row["first_yr"]) if pd.notna(meta_row["first_yr"]) else None,
+        "last_yr": int(meta_row["last_yr"]) if pd.notna(meta_row["last_yr"]) else None,
+        "matches": int(meta_row["matches"] or 0),
+        "total_balls": int(meta_row["total_balls"] or 0),
+    }
+
     if len(df) == 0:
-        return df
+        return df, meta
     phase_order = {"Powerplay (1-6)": 0, "Middle (7-15)": 1, "Death (16-20)": 2}
     df["_ord"] = df["phase"].map(phase_order)
     df["Avg"] = (df["runs"] / df["outs"].replace(0, np.nan)).round(1)
@@ -379,14 +419,17 @@ def get_batter_phase_bowling_type_matrix(engine, batter_name: str) -> pd.DataFra
         lambda r: f"SR {r['SR']} ({int(r['outs'])}w)" if pd.notna(r["SR"]) else "—",
         axis=1,
     )
+    df["TextColor"] = df["SR"].map(lambda s: "#FFFFFF" if (pd.notna(s) and (s < 110 or s > 172)) else "#0F172A")
     df = df.sort_values(["_ord", "bowling_type"]).drop(columns=["_ord"]).rename(columns={
         "phase": "Phase",
         "bowling_type": "Bowling Type",
         "runs": "Runs",
         "balls": "Balls",
         "outs": "Outs",
+        "dots": "Dots",
+        "boundaries": "Boundaries",
     }).reset_index(drop=True)
-    return df
+    return df, meta
 
 
 def compute_season_wpa(
