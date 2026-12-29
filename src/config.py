@@ -1,3 +1,4 @@
+import inspect
 import json
 import os
 from pathlib import Path
@@ -76,3 +77,11 @@ def save_model_metrics(model_key: str, metrics: dict) -> None:
     data = load_model_metrics()
     data[model_key] = metrics
     METRICS_PATH.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def make_logistic_regression(alpha: float = 1.0, **kwargs):
+    """Build LogisticRegression compatible with both scikit-learn 1.10+ (alpha) and <=1.9 (C)."""
+    from sklearn.linear_model import LogisticRegression
+    if "alpha" in inspect.signature(LogisticRegression.__init__).parameters:
+        return LogisticRegression(alpha=alpha, **kwargs)
+    return LogisticRegression(C=1.0 / alpha, **kwargs)

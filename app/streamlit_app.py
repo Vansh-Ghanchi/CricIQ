@@ -283,13 +283,14 @@ def render_weather_strip(weather: dict | None):
         st.caption("Live weather currently unavailable for this stadium (using historical venue metrics).")
         return
     w1, w2, w3, w4 = st.columns(4)
-    w1.metric("Temp", f"{weather['temp']}°C")
-    w2.metric("Humidity", f"{weather['humidity']}%")
-    w3.metric("Rain Prob", f"{weather['rain_prob']}%")
-    w4.metric("Dew Risk", f"{weather['dew_risk']} (gap {weather['temp_dew_gap']}°C)")
+    w1.metric("Temp", f"{weather['temp']}°C" if weather.get("temp") is not None else "N/A")
+    w2.metric("Humidity", f"{weather['humidity']}%" if weather.get("humidity") is not None else "N/A")
+    w3.metric("Rain Prob", f"{weather['rain_prob']}%" if weather.get("rain_prob") is not None else "N/A")
+    dew_gap = weather.get("temp_dew_gap")
+    w4.metric("Dew Risk", f"{weather.get('dew_risk', 'N/A')} (gap {dew_gap}°C)" if dew_gap is not None else weather.get("dew_risk", "N/A"))
 
     w5, w6, w7, w8 = st.columns(4)
-    w5.metric("Wind", f"{weather['wind_speed']} km/h {weather['wind_dir']}" if weather.get("wind_speed") is not None else "N/A")
+    w5.metric("Wind", f"{weather['wind_speed']} km/h {weather.get('wind_dir', 'N/A')}" if weather.get("wind_speed") is not None else "N/A")
     w6.metric("Cloud Cover", f"{weather['cloud_cover']}%" if weather.get("cloud_cover") is not None else "N/A")
     w7.metric("Pressure", f"{weather['pressure']:.0f} hPa" if weather.get("pressure") is not None else "N/A")
     w8.metric("UV Index", f"{weather['uv_index']}" if weather.get("uv_index") is not None else "N/A")
@@ -846,10 +847,16 @@ with tab3:
 
     ib_weather = fetch_weather(ib_venue)
     if ib_weather:
+        ib_wind_str = (
+            f"Wind **{ib_weather.get('wind_speed')} km/h {ib_weather.get('wind_dir', 'N/A')}**"
+            if ib_weather.get("wind_speed") is not None
+            else "Wind **N/A**"
+        )
         st.caption(
-            f"Live conditions at {ib_venue}: **{ib_weather['temp']}°C** | Humidity **{ib_weather['humidity']}%** | "
-            f"Dew Risk **{ib_weather['dew_risk']}** | Wind **{ib_weather['wind_speed']} km/h {ib_weather['wind_dir']}** | "
-            f"Rain **{ib_weather['rain_prob']}%**"
+            f"Live conditions at {ib_venue}: **{ib_weather.get('temp', 'N/A')}°C** | "
+            f"Humidity **{ib_weather.get('humidity', 'N/A')}%** | "
+            f"Dew Risk **{ib_weather.get('dew_risk', 'N/A')}** | {ib_wind_str} | "
+            f"Rain **{ib_weather.get('rain_prob', 'N/A')}%**"
         )
 
     # Opening chase win probability at 0.0 overs (after 1 ball equiv / start state)
@@ -939,7 +946,7 @@ with tab4:
     c1.metric(f"{batting_team} Last 5", f"{team_last_5*100:.0f}%")
     c2.metric("H2H Win %", f"{h2h_pct*100:.0f}% ({len(h2h)})")
     c3.metric("Venue Chase Bias", f"{venue_chase_pct*100:.1f}%")
-    c4.metric("Live Dew Risk", weather_c["dew_risk"] if weather_c else "N/A")
+    c4.metric("Live Dew Risk", weather_c.get("dew_risk", "N/A") if weather_c else "N/A")
 
     toss_won = st.checkbox("Chasing team won the toss?", value=True, key="chase_toss")
     ch_use_2027 = st.checkbox(

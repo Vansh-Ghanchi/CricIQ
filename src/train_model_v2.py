@@ -7,12 +7,11 @@ import numpy as np
 import pandas as pd
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import HistGradientBoostingClassifier
-from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, brier_score_loss, log_loss, roc_auc_score
 from sklearn.model_selection import GroupShuffleSplit
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
-from src.config import MODELS_DIR, canonical_venue, get_engine, save_model_metrics
+from src.config import MODELS_DIR, canonical_venue, get_engine, make_logistic_regression, save_model_metrics
 
 engine = get_engine()
 
@@ -151,7 +150,7 @@ def make_candidates():
     return {
         "LogisticRegression": Pipeline([
             ("preprocess", prep_lr),
-            ("model", LogisticRegression(alpha=10.0, max_iter=1000, random_state=42)),
+            ("model", make_logistic_regression(alpha=10.0, max_iter=1000, random_state=42)),
         ]),
         "HistGradientBoostingClassifier": Pipeline([
             ("preprocess", prep_hgb),

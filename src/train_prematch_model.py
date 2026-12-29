@@ -8,12 +8,18 @@ import pandas as pd
 from sqlalchemy import text
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import HistGradientBoostingClassifier
-from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, brier_score_loss, log_loss, roc_auc_score
 from sklearn.model_selection import GroupShuffleSplit
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
-from src.config import MODELS_DIR, canonical_venue, get_engine, infer_chasing_winner, save_model_metrics
+from src.config import (
+    MODELS_DIR,
+    canonical_venue,
+    get_engine,
+    infer_chasing_winner,
+    make_logistic_regression,
+    save_model_metrics,
+)
 from src.player_ratings import build_prematch_xi_features
 
 engine = get_engine()
@@ -137,11 +143,11 @@ def make_candidates():
     return {
         "LogisticRegression (diff+XI)": Pipeline([
             ("prep", prep_lr),
-            ("model", LogisticRegression(alpha=25.0, max_iter=1000, random_state=42)),
+            ("model", make_logistic_regression(alpha=25.0, max_iter=1000, random_state=42)),
         ]),
         "LogisticRegression (diff+XI, alpha=80)": Pipeline([
             ("prep", prep_lr),
-            ("model", LogisticRegression(alpha=80.0, max_iter=1000, random_state=42)),
+            ("model", make_logistic_regression(alpha=80.0, max_iter=1000, random_state=42)),
         ]),
         "HistGradientBoostingClassifier": Pipeline([
             ("prep", ColumnTransformer([("num", "passthrough", num_cols)])),
