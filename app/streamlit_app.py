@@ -21,6 +21,7 @@ from src.analytics import (
     get_player_playoff_vs_league,
     get_team_dismissal_mix,
     get_team_extras_summary,
+    get_team_historical_rosters,
     get_team_home_away_split,
     get_team_playoff_vs_league,
     get_team_rest_days,
@@ -255,6 +256,11 @@ def load_player_meta():
     return load_player_meta_map(get_db_engine())
 
 
+@st.cache_data
+def load_team_rosters():
+    return get_team_historical_rosters(get_db_engine())
+
+
 def venue_chase_breakdown(all_matches: pd.DataFrame, venue_name: str):
     v_all = all_matches[all_matches["venue_name"] == venue_name]
     v_total = len(v_all)
@@ -302,7 +308,45 @@ bat_ratings, bowl_ratings, team_last_xi, era_rpo = load_player_ratings()
 squads_2027_df, staff_2027_df = load_ipl_2027()
 venue_meta_map = load_venue_meta()
 player_meta_map = load_player_meta()
+hist_rosters = load_team_rosters()
 active_2027_teams = staff_2027_df["team_name"].tolist() if len(staff_2027_df) > 0 else []
+
+
+def _get_team_scoped_players(tname: str, role_kind: str = "all", use_2027: bool = True) -> tuple[list[str], dict[str, str]]:
+    """Return strictly team-scoped (display_names, display_to_db_map) for batters, bowlers, or full roster."""
+    if use_2027 and tname in active_2027_teams:
+        sq = squads_2027_df[(squads_2027_df["team_name"] == tname) & (squads_2027_df["is_available"])].copy()
+        if role_kind == "batter":
+            role_rank = {"Batter": 0, "WK-Batter": 0, "All-Rounder": 1, "Bowler": 2}
+            sq["_rank"] = sq["role"].map(lambda r: role_rank.get(str(r), 2))
+            sq["_score"] = sq["db_player_name"].map(lambda k: bat_ratings.get(k, -2.0) if pd.notna(k) else -2.5)
+            sq = sq.sort_values(["_rank", "_score", "player_name"], ascending=[True, False, True])
+        elif role_kind == "bowler":
+            bowl_sq = sq[sq["role"].isin(["Bowler", "All-Rounder"])].copy()
+            if len(bowl_sq) > 0:
+                sq = bowl_sq
+            role_rank = {"Bowler": 0, "All-Rounder": 1, "Batter": 2, "WK-Batter": 2}
+            sq["_rank"] = sq["role"].map(lambda r: role_rank.get(str(r), 2))
+            sq["_score"] = sq["db_player_name"].map(lambda k: bowl_ratings.get(k, -2.0) if pd.notna(k) else -2.5)
+            sq = sq.sort_values(["_rank", "_score", "player_name"], ascending=[True, False, True])
+        names = sq["player_name"].tolist()
+        name_to_db = {
+            r["player_name"]: (r["db_player_name"] if pd.notna(r["db_player_name"]) else r["player_name"])
+            for _, r in sq.iterrows()
+        }
+        return names, name_to_db
+
+    # Historical / retired teams: strictly players who played for tname in fact_delivery
+    if role_kind == "batter":
+        base = hist_rosters["batters_by_team"].get(tname, [])
+    elif role_kind == "bowler":
+        base = hist_rosters["bowlers_by_team"].get(tname, [])
+    else:
+        base = hist_rosters["players_by_team"].get(tname, [])
+    # Pin most recent XI players present in base to the top
+    last_xi = [p for p in team_last_xi.get(tname, []) if p in base]
+    ordered = last_xi + [p for p in base if p not in last_xi]
+    return ordered, {p: p for p in ordered}
 
 pm_meta = metrics.get("prematch", {})
 i1_meta = metrics.get("innings1", {})
@@ -553,8 +597,9 @@ with tab1:
                 name_to_db = sq.set_index("player_name")["db_player_name"].to_dict()
                 db_keys = [name_to_db.get(p) or p for p in sel]
                 return db_keys
-            def_xi = [p for p in team_last_xi.get(tname, []) if p in all_players]
-            return st.multiselect(f"{tname} Playing XI (Last Match)", all_players, default=def_xi, key=f"{key_tag}_hist_{tname}")
+            hist_opts, _ = _get_team_scoped_players(tname, role_kind="all", use_2027=False)
+            def_xi = [p for p in team_last_xi.get(tname, []) if p in hist_opts]
+            return st.multiselect(f"{tname} Playing XI (Team Roster)", hist_opts, default=def_xi, key=f"{key_tag}_hist_{tname}")
 
     sel_xi1 = _xi_controls(xi_c1, team1, "xi1")
     sel_xi2 = _xi_controls(xi_c2, team2, "xi2")
@@ -721,8 +766,14 @@ with tab2:
 
     st.divider()
     st.markdown("#### 📊 Player Phase & Clutch Profile (League vs. Playoffs)")
-    default_idx = all_players.index("V Kohli") if "V Kohli" in all_players else 0
-    prof_player = st.selectbox("Select Player", all_players, index=default_idx, key="phase_player")
+    i1_filter_team = st.checkbox(f"Filter to {i1_team} players only", value=True, key="i1_filter_team")
+    if i1_filter_team:
+        i1_p_opts, i1_p_map = _get_team_scoped_players(i1_team, role_kind="all", use_2027=True)
+        prof_disp = st.selectbox(f"Select {i1_team} Player", i1_p_opts, index=0, key=f"phase_player_{i1_team}")
+        prof_player = i1_p_map.get(prof_disp, prof_disp)
+    else:
+        default_idx = all_players.index("V Kohli") if "V Kohli" in all_players else 0
+        prof_player = st.selectbox("Select Player (All IPL)", all_players, index=default_idx, key="phase_player_all")
     bat_ph, bowl_ph = get_player_phase_profile(engine, prof_player)
     pp_c1, pp_c2 = st.columns(2)
     with pp_c1:
@@ -891,18 +942,41 @@ with tab4:
     c4.metric("Live Dew Risk", weather_c["dew_risk"] if weather_c else "N/A")
 
     toss_won = st.checkbox("Chasing team won the toss?", value=True, key="chase_toss")
+    ch_use_2027 = st.checkbox(
+        "Use Verified IPL 2027 Auction Squads for Batter / Bowler dropdowns",
+        value=True,
+        key="chase_use_2027",
+    )
+    bat_opts, bat_map = _get_team_scoped_players(batting_team, role_kind="batter", use_2027=ch_use_2027)
+    bowl_opts, bowl_map = _get_team_scoped_players(bowling_team, role_kind="bowler", use_2027=ch_use_2027)
+
     mk1, mk2 = st.columns(2)
     with mk1:
-        striker = st.selectbox("Key Batter on Strike", players_df["player_name"].tolist(), key="chase_striker")
+        striker_disp = st.selectbox(
+            f"Key Batter on Strike ({batting_team})",
+            bat_opts,
+            index=0,
+            key=f"chase_striker_{batting_team}_{int(ch_use_2027)}",
+        )
+        striker = bat_map.get(striker_disp, striker_disp)
     with mk2:
-        b_default = bowlers.index("JJ Bumrah") if "JJ Bumrah" in bowlers else 0
-        active_bowler = st.selectbox("Bowler Operating", bowlers, index=b_default, key="chase_bowler")
+        bowler_disp = st.selectbox(
+            f"Bowler Operating ({bowling_team})",
+            bowl_opts,
+            index=0,
+            key=f"chase_bowler_{bowling_team}_{int(ch_use_2027)}",
+        )
+        active_bowler = bowl_map.get(bowler_disp, bowler_disp)
 
-    striker_row = players_df[players_df["player_name"] == striker].iloc[0]
-    st.info(
-        f"🎯 **{striker} IPL Chase Record:** **{int(striker_row['runs']):,} runs** | "
-        f"SR: **{striker_row['sr']}** ({int(striker_row['balls']):,} legal balls)"
-    )
+    striker_hits = players_df[players_df["player_name"] == striker]
+    if len(striker_hits) > 0:
+        striker_row = striker_hits.iloc[0]
+        st.info(
+            f"🎯 **{striker_disp} ({batting_team}) IPL Chase Record:** **{int(striker_row['runs']):,} runs** | "
+            f"SR: **{striker_row['sr']}** ({int(striker_row['balls']):,} legal balls)"
+        )
+    else:
+        st.info(f"ℹ️ **{striker_disp} ({batting_team}):** No prior IPL chase deliveries recorded yet (uncapped / newcomer).")
 
     st_bat_ph, _ = get_player_phase_profile(engine, striker)
     death_row = st_bat_ph[st_bat_ph["Phase"] == "Death (16-20)"] if len(st_bat_ph) > 0 else pd.DataFrame()
@@ -918,19 +992,19 @@ with tab4:
     b_tag = f" • {bmeta['bowling_type']} ({bmeta['bowling_style']})" if bmeta else ""
     if mu:
         st.warning(
-            f"🥊 **Matchup ({striker} vs {active_bowler}{b_tag}):** **{mu['runs']} runs** off **{mu['balls']} balls** | "
+            f"🥊 **Matchup ({striker_disp} vs {bowler_disp}{b_tag}):** **{mu['runs']} runs** off **{mu['balls']} balls** | "
             f"Dismissals: **{mu['dismissals']}** | SR: **{mu['sr']}** | Dot %: **{mu['dot_pct']}%** | "
             f"4s/6s: **{mu['fours']}/{mu['sixes']}**"
         )
     else:
-        st.caption(f"No prior IPL delivery matchup between {striker} and {active_bowler}{b_tag}.")
+        st.caption(f"No prior IPL delivery matchup between {striker_disp} and {bowler_disp}{b_tag}.")
     if bmeta:
         s_ps = get_batter_pace_spin_split(engine, striker)
         match_t = s_ps[s_ps["vs Bowling"] == bmeta["bowling_type"]] if len(s_ps) > 0 else pd.DataFrame()
         if len(match_t) > 0:
             sr_t = match_t.iloc[0]
             st.caption(
-                f"🎯 **{striker} vs. all {bmeta['bowling_type']}:** **{int(sr_t['Runs'])} runs** / **{int(sr_t['Balls'])} balls** | "
+                f"🎯 **{striker_disp} vs. all {bmeta['bowling_type']}:** **{int(sr_t['Runs'])} runs** / **{int(sr_t['Balls'])} balls** | "
                 f"Avg: **{sr_t['Avg']}** | SR: **{sr_t['SR']}** | Dot %: **{sr_t['Dot %']}%**"
             )
 

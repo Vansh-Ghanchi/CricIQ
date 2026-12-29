@@ -990,3 +990,61 @@ def get_team_dismissal_mix(engine, team_name: str) -> dict:
         "stumped": int(df["stumped"] or 0),
         "run_outs_per_10": round(float(df["run_out"] or 0) * 10.0 / inns, 2) if inns > 0 else 0.0,
     }
+
+
+def get_team_historical_rosters(engine) -> dict:
+    """Return strictly team-scoped historical IPL player rosters from fact_delivery (ordered recent-first)."""
+    bat_df = pd.read_sql(text("""
+        SELECT bt.team_name, p.player_name, MAX(m.match_date) AS last_date, SUM(d.runs_batter) AS runs
+        FROM fact_delivery d
+        JOIN fact_match m ON d.match_id = m.match_id
+        JOIN dim_team bt ON d.batting_team_id = bt.team_id
+        JOIN dim_player p ON d.batter_id = p.player_id
+        WHERE d.innings IN (1, 2)
+        GROUP BY bt.team_name, p.player_name
+        ORDER BY bt.team_name, MAX(m.match_date) DESC, SUM(d.runs_batter) DESC
+    """), engine)
+
+    bowl_df = pd.read_sql(text("""
+        SELECT
+            CASE WHEN d.batting_team_id = m.team1_id THEN t2.team_name ELSE t1.team_name END AS team_name,
+            p.player_name,
+            MAX(m.match_date) AS last_date,
+            COALESCE(SUM(d.is_wicket) FILTER (
+                WHERE d.wicket_kind NOT IN ('run out', 'retired hurt', 'obstructing the field', 'retired out')
+                   OR d.wicket_kind IS NULL
+            ), 0) AS wkts
+        FROM fact_delivery d
+        JOIN fact_match m ON d.match_id = m.match_id
+        JOIN dim_team t1 ON m.team1_id = t1.team_id
+        JOIN dim_team t2 ON m.team2_id = t2.team_id
+        JOIN dim_player p ON d.bowler_id = p.player_id
+        WHERE d.innings IN (1, 2)
+        GROUP BY 1, p.player_name
+        ORDER BY 1, MAX(m.match_date) DESC, wkts DESC
+    """), engine)
+
+    batters_by_team: dict[str, list[str]] = {}
+    for t, g in bat_df.groupby("team_name"):
+        batters_by_team[t] = g["player_name"].tolist()
+
+    bowlers_by_team: dict[str, list[str]] = {}
+    for t, g in bowl_df.groupby("team_name"):
+        bowlers_by_team[t] = g["player_name"].tolist()
+
+    all_teams = set(batters_by_team) | set(bowlers_by_team)
+    players_by_team: dict[str, list[str]] = {}
+    for t in all_teams:
+        seen = set()
+        merged = []
+        for p in batters_by_team.get(t, []) + bowlers_by_team.get(t, []):
+            if p not in seen:
+                seen.add(p)
+                merged.append(p)
+        players_by_team[t] = merged
+
+    return {
+        "batters_by_team": batters_by_team,
+        "bowlers_by_team": bowlers_by_team,
+        "players_by_team": players_by_team,
+    }
