@@ -110,3 +110,10 @@ with engine.begin() as conn:
 
 df.to_sql("fact_global_t20_form", engine, if_exists="append", index=False, chunksize=10000)
 print("fact_global_t20_form loaded successfully!")
+
+try:
+    from src.db_maintenance import refresh_materialized_views, vacuum_analyze
+    refresh_materialized_views(engine)
+    vacuum_analyze(engine)
+except Exception as exc:
+    print(f"Note: run `python src/db_maintenance.py --refresh-only` to refresh MVs ({exc})")

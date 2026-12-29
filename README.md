@@ -39,10 +39,21 @@ fix | **Pre-Match / Toss Predictor** | `src/prematch_predictor.pkl` | `LogisticR
 
 ## 🏗️ Architecture & Database Schema
 
-- **Database:** PostgreSQL (`criciq_db`) — Star Schema (`fact_delivery`, `fact_match`, `fact_global_t20_form`, `dim_team`, `dim_venue`, `dim_player`).
+- **Database:** PostgreSQL 19 (`criciq_db`) — Normalized Star Schema (`fact_delivery`, `fact_match`, `fact_global_t20_form`, `fact_prediction_log`, `dim_team`, `dim_venue`, `dim_player`, `dim_squad_2027`, `dim_franchise_staff_2027`) with `CHECK`/`UNIQUE`/`FK` integrity constraints, partial covering `INCLUDE` indexes, and concurrent-refreshable materialized views (`mv_innings_summary`, `mv_player_phase_stats`, `mv_global_t20_180d`).
 - **Config & Shared Helpers:** `src/config.py` (reads optional `.env` / `DATABASE_URL`, centralizes `VENUE_ALIAS_MAP`, model/data paths, and `model_metrics.json`).
 - **ML Pipeline:** `scikit-learn==1.10.0`, `pandas`, `numpy`, `joblib`, `sqlalchemy`.
 - **Frontend & Live Data:** `streamlit`, Open-Meteo Weather API.
+
+### PostgreSQL Optimization Benchmarks (`sql/03_optimize.sql`, `src/db_maintenance.py`)
+| Query | Before (`EXPLAIN ANALYZE`) | After (`EXPLAIN ANALYZE`) | Speedup |
+| :--- | :---: | :---: | :---: |
+| `inn_summary` | `779.55 ms` | **`0.48 ms`** *(MV)* | **1,638×** |
+| `player_phase_kohli` | `22.06 ms` | **`0.18 ms`** *(MV)* | **124×** |
+| `global_form_180d` | `18.51 ms` | **`0.27 ms`** *(MV)* | **69×** |
+| `matchup_kohli_bumrah` | `7.59 ms` | **`0.44 ms`** *(covering partial index)* | **17×** |
+| `match_replay_1473511` | `0.89 ms` | **`0.45 ms`** *(unique composite index)* | **2×** |
+
+*(Scaling note: Physical table partitioning on `fact_delivery` is intentionally deferred until 20M+ rows to avoid unnecessary planning overhead at ~296K rows.)*
 
 ---
 
@@ -75,6 +86,8 @@ With the raw Cricsheet/CricLogs datasets placed under `data/raw/`:
 python src/etl_pipeline.py
 python src/add_extras_type.py
 python src/etl_global_t20.py
+python src/seed_ipl_2027.py
+python src/db_maintenance.py
 ```
 
 ### 4. Train Models & Generate Metrics

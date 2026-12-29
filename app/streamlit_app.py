@@ -173,19 +173,10 @@ def load_db_data():
         ORDER BY balls DESC
     """), engine)["player_name"].tolist()
 
-    # Global Recent T20 Form (Last 180 days from latest date in DB)
+    # Global Recent T20 Form (served instantly from mv_global_t20_180d)
     global_form = pd.read_sql(text("""
-        WITH max_dt AS (SELECT MAX(match_date) AS dt FROM fact_global_t20_form)
-        SELECT player_name,
-               COUNT(*) AS matches,
-               SUM(runs_scored) AS runs,
-               SUM(balls_faced) AS balls,
-               ROUND((SUM(runs_scored)::NUMERIC / NULLIF(SUM(balls_faced), 0)) * 100, 1) AS sr,
-               SUM(wickets_taken) AS wickets,
-               MAX(match_date) AS last_played
-        FROM fact_global_t20_form, max_dt
-        WHERE match_date >= max_dt.dt - INTERVAL '180 days'
-        GROUP BY player_name
+        SELECT player_name, matches, runs, balls, sr, wickets, last_played
+        FROM mv_global_t20_180d
     """), engine)
 
     # Compute current Elo ratings from chronological decided matches

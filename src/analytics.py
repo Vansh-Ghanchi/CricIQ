@@ -41,45 +41,17 @@ def _bowler_runs_conceded(df: pd.DataFrame) -> pd.Series:
 
 
 def load_innings_summary(engine) -> pd.DataFrame:
-    """One row per (match_id, innings) with canonical venue, result, stage, method, and phase totals."""
+    """One row per (match_id, innings) served instantly from mv_innings_summary."""
     df = pd.read_sql(text("""
         SELECT
-            m.match_id, m.match_date, m.season, m.stage, m.method,
-            v.venue_name,
-            t1.team_name AS team1, t2.team_name AS team2,
-            tw.team_name AS toss_winner, m.toss_decision,
-            w.team_name AS winner, m.result_type, m.result_margin,
-            d.innings,
-            tb.team_name AS batting_team,
-            SUM(d.runs_total) AS runs,
-            SUM(d.is_wicket) AS wickets,
-            COUNT(*) FILTER (
-                WHERE d.extras_type IS NULL
-                   OR (d.extras_type NOT LIKE '%wides%' AND d.extras_type NOT LIKE '%noballs%')
-            ) AS legal_balls,
-            SUM(d.runs_total) FILTER (WHERE d.over_num BETWEEN 0 AND 5) AS pp_runs,
-            SUM(d.is_wicket) FILTER (WHERE d.over_num BETWEEN 0 AND 5) AS pp_wkts,
-            SUM(d.runs_total) FILTER (WHERE d.over_num BETWEEN 6 AND 14) AS mid_runs,
-            SUM(d.is_wicket) FILTER (WHERE d.over_num BETWEEN 6 AND 14) AS mid_wkts,
-            SUM(d.runs_total) FILTER (WHERE d.over_num BETWEEN 15 AND 19) AS death_runs,
-            SUM(d.is_wicket) FILTER (WHERE d.over_num BETWEEN 15 AND 19) AS death_wkts
-        FROM fact_delivery d
-        JOIN fact_match m ON d.match_id = m.match_id
-        JOIN dim_venue v ON m.venue_id = v.venue_id
-        JOIN dim_team t1 ON m.team1_id = t1.team_id
-        JOIN dim_team t2 ON m.team2_id = t2.team_id
-        JOIN dim_team tb ON d.batting_team_id = tb.team_id
-        LEFT JOIN dim_team tw ON m.toss_winner_id = tw.team_id
-        LEFT JOIN dim_team w ON m.winner_id = w.team_id
-        WHERE d.innings IN (1, 2)
-        GROUP BY
-            m.match_id, m.match_date, m.season, m.stage, m.method,
-            v.venue_name, t1.team_name, t2.team_name,
-            tw.team_name, m.toss_decision, w.team_name,
-            m.result_type, m.result_margin, d.innings, tb.team_name
-        ORDER BY m.match_date ASC, m.match_id ASC, d.innings ASC
+            match_id, match_date, season, stage, method,
+            venue_name, team1, team2, toss_winner, toss_decision,
+            winner, result_type, result_margin, innings, batting_team,
+            runs, wickets, legal_balls,
+            pp_runs, pp_wkts, mid_runs, mid_wkts, death_runs, death_wkts
+        FROM mv_innings_summary
+        ORDER BY match_date ASC, match_id ASC, innings ASC
     """), engine)
-    df["venue_name"] = df["venue_name"].apply(canonical_venue)
     return df
 
 
@@ -279,23 +251,11 @@ def compute_target_difficulty(inn_summary: pd.DataFrame, venue_name: str, target
 
 
 def get_player_phase_profile(engine, player_name: str) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Return (batting_phase_df, bowling_phase_df) across all regulation IPL innings."""
+    """Return (batting_phase_df, bowling_phase_df) instantly from mv_player_phase_stats."""
     bat = pd.read_sql(text("""
-        SELECT
-            CASE
-                WHEN d.over_num BETWEEN 0 AND 5 THEN 'Powerplay (1-6)'
-                WHEN d.over_num BETWEEN 6 AND 14 THEN 'Middle (7-15)'
-                ELSE 'Death (16-20)'
-            END AS phase,
-            SUM(d.runs_batter) AS runs,
-            COUNT(*) FILTER (WHERE d.extras_type IS NULL OR d.extras_type NOT LIKE '%wides%') AS balls,
-            COUNT(*) FILTER (WHERE d.runs_batter = 0 AND (d.extras_type IS NULL OR d.extras_type NOT LIKE '%wides%')) AS dots,
-            COUNT(*) FILTER (WHERE d.runs_batter = 4) AS fours,
-            COUNT(*) FILTER (WHERE d.runs_batter = 6) AS sixes
-        FROM fact_delivery d
-        JOIN dim_player p ON d.batter_id = p.player_id
-        WHERE d.innings IN (1, 2) AND p.player_name = :pname
-        GROUP BY phase
+        SELECT phase, runs, balls, dots, fours, sixes
+        FROM mv_player_phase_stats
+        WHERE role_type = 'batting' AND player_name = :pname
     """), engine, params={"pname": player_name})
     if len(bat) > 0:
         bat["sr"] = (bat["runs"] * 100.0 / bat["balls"].replace(0, np.nan)).round(1)
@@ -310,35 +270,9 @@ def get_player_phase_profile(engine, player_name: str) -> tuple[pd.DataFrame, pd
         })
 
     bowl = pd.read_sql(text("""
-        SELECT
-            CASE
-                WHEN d.over_num BETWEEN 0 AND 5 THEN 'Powerplay (1-6)'
-                WHEN d.over_num BETWEEN 6 AND 14 THEN 'Middle (7-15)'
-                ELSE 'Death (16-20)'
-            END AS phase,
-            COUNT(*) FILTER (
-                WHERE d.extras_type IS NULL
-                   OR (d.extras_type NOT LIKE '%wides%' AND d.extras_type NOT LIKE '%noballs%')
-            ) AS legal_balls,
-            SUM(
-                d.runs_total - CASE
-                    WHEN d.extras_type IN ('byes', 'legbyes') THEN d.runs_extras
-                    WHEN d.extras_type IN ('byes+noballs', 'legbyes+noballs') THEN GREATEST(d.runs_extras - 1, 0)
-                    ELSE 0
-                END
-            ) AS runs_conceded,
-            SUM(d.is_wicket) FILTER (
-                WHERE d.wicket_kind NOT IN ('run out', 'retired hurt', 'obstructing the field', 'retired out')
-                   OR d.wicket_kind IS NULL
-            ) AS wickets,
-            COUNT(*) FILTER (
-                WHERE d.runs_total = 0
-                  AND (d.extras_type IS NULL OR (d.extras_type NOT LIKE '%wides%' AND d.extras_type NOT LIKE '%noballs%'))
-            ) AS dots
-        FROM fact_delivery d
-        JOIN dim_player p ON d.bowler_id = p.player_id
-        WHERE d.innings IN (1, 2) AND p.player_name = :pname
-        GROUP BY phase
+        SELECT phase, balls AS legal_balls, runs AS runs_conceded, wickets, dots
+        FROM mv_player_phase_stats
+        WHERE role_type = 'bowling' AND player_name = :pname
     """), engine, params={"pname": player_name})
     if len(bowl) > 0:
         bowl["wickets"] = bowl["wickets"].fillna(0).astype(int)

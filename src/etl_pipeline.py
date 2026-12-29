@@ -135,3 +135,11 @@ with engine.begin() as conn:
             {"tid": win_tid, "mid": int(mid)},
         )
 print(f"Populated Super Over winners for {so_inns['match_id'].nunique()} tied matches.")
+
+# 8. Refresh materialized views & update planner statistics
+try:
+    from src.db_maintenance import refresh_materialized_views, vacuum_analyze
+    refresh_materialized_views(engine)
+    vacuum_analyze(engine)
+except Exception as exc:
+    print(f"Note: run `python src/db_maintenance.py` after loading extras_type ({exc})")
