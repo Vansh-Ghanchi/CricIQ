@@ -419,3 +419,48 @@ SELECT
 FROM dim_squad_2027 sq
 JOIN dim_franchise_staff_2027 st ON sq.team_name = st.team_name
 GROUP BY sq.team_name, st.captain, st.head_coach, st.purse_remaining_cr;
+
+-- 5l. Scouting Value Tables & DirectQuery Views (xRuns/RAE & RSB, synced by src/bi_sync.py)
+CREATE TABLE IF NOT EXISTS fact_batting_scouting_bi (
+    player_name VARCHAR(100) PRIMARY KEY,
+    era_label VARCHAR(30) NOT NULL,
+    role_archetype VARCHAR(40),
+    runs INT,
+    balls INT,
+    strike_rate NUMERIC(6,1),
+    xruns NUMERIC(7,1),
+    rae NUMERIC(7,1),
+    rae_per_100b NUMERIC(6,1),
+    avg_entry_over NUMERIC(4,1),
+    pp_pct NUMERIC(5,1),
+    mid_pct NUMERIC(5,1),
+    death_pct NUMERIC(5,1),
+    boundary_pct NUMERIC(5,1),
+    dot_pct NUMERIC(5,1),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS fact_bowling_scouting_bi (
+    player_name VARCHAR(100) PRIMARY KEY,
+    era_label VARCHAR(30) NOT NULL,
+    bowling_type VARCHAR(20),
+    role_archetype VARCHAR(40),
+    overs VARCHAR(10),
+    wickets INT,
+    economy NUMERIC(5,2),
+    xeconomy NUMERIC(5,2),
+    rsb NUMERIC(7,1),
+    rsb_per_over NUMERIC(5,2),
+    bowl_sr NUMERIC(5,1),
+    dot_pct NUMERIC(5,1),
+    pp_pct NUMERIC(5,1),
+    mid_pct NUMERIC(5,1),
+    death_pct NUMERIC(5,1),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE OR REPLACE VIEW vw_bi_batting_scouting AS
+SELECT * FROM fact_batting_scouting_bi ORDER BY rae DESC;
+
+CREATE OR REPLACE VIEW vw_bi_bowling_scouting AS
+SELECT * FROM fact_bowling_scouting_bi ORDER BY rsb DESC;

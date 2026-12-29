@@ -48,6 +48,11 @@ from src.config import (
     infer_chasing_winner,
     load_model_metrics,
 )
+from src.dls import (
+    build_empirical_t20_resource_table,
+    compute_dls_par_score,
+    compute_rain_revised_target,
+)
 from src.explainability import explain_linear_prediction, get_global_coefficients
 from src.live_score_api import fetch_current_ipl_matches, get_api_key
 from src.player_ratings import get_current_player_ratings_and_xis, summarize_xi
@@ -262,6 +267,11 @@ def load_venue_meta():
 @st.cache_data
 def load_player_meta():
     return load_player_meta_map(get_db_engine())
+
+
+@st.cache_data
+def load_dls_resources():
+    return build_empirical_t20_resource_table(get_db_engine(), min_year=2018)
 
 
 @st.cache_data
@@ -928,6 +938,22 @@ with tab3:
         {"Phase": "Death (16-20)", "Target Runs": death_goal, "Req RR": round(death_goal / 5.0, 2)},
     ]), width="stretch", hide_index=True)
 
+    st.divider()
+    dls_res_df, dls_meta = load_dls_resources()
+    st.markdown("#### 🌧️ Rain-Curtailed Target Calculator (Empirical IPL T20 Resource Curve)")
+    rev_ov = st.slider("Revised 2nd-Innings Overs (if rain interrupts)", min_value=5, max_value=20, value=15, key="ib_rev_ov")
+    rev_calc = compute_rain_revised_target(dls_res_df, int(ib_inn1_score), int(rev_ov))
+    rc1, rc2, rc3 = st.columns(3)
+    rc1.metric("Remaining Resource %", f"{rev_calc['resource_pct']:.1f}%")
+    rc2.metric(f"Revised Target ({rev_ov} ov)", f"{rev_calc['revised_target']}")
+    rc3.metric("Revised Req RR", f"{rev_calc['revised_rrr']:.2f}")
+    st.caption(
+        f"Derived empirically from IPL 1st-innings scoring ({dls_meta['min_year']}–2026, avg full 1st inn "
+        f"{dls_meta['avg_inn1_score']}) — *illustrative data-driven curve, not proprietary ICC DLS tables.*"
+    )
+    with st.expander("View Empirical Resource % Table (Overs Left × Wickets Lost)"):
+        st.dataframe(dls_res_df.loc[[20, 18, 16, 15, 14, 12, 10, 8, 6, 5, 4, 2, 1, 0]], width="stretch")
+
 # ==========================================================
 # TAB 4: 2ND INNINGS LIVE CHASE PREDICTOR & MATCHUP CARD
 # ==========================================================
@@ -1063,6 +1089,20 @@ with tab4:
         ch_l12_wkts = st.number_input("Wickets (Last 2 Ov)", min_value=0, max_value=int(wickets), value=0, key="ch_l12w")
     with cm3:
         ch_part = st.number_input("Current Partnership Runs", min_value=0, max_value=int(score), value=min(int(score), 20), key="ch_part")
+
+    dls_ch_df, _ = load_dls_resources()
+    dls_live = compute_dls_par_score(
+        dls_ch_df,
+        team1_score=max(int(target) - 1, 0),
+        overs_completed=int(ov_comp),
+        balls_in_over=int(bl_in_ov),
+        wickets_lost=int(wickets),
+        current_score=int(score),
+    )
+    dp1, dp2, dp3 = st.columns(3)
+    dp1.metric("Empirical DLS Par Score", f"{dls_live['par_score']}")
+    dp2.metric("Ahead / Behind Par", f"{dls_live['ahead_behind']:+d} runs")
+    dp3.metric("Resources Remaining", f"{dls_live['resource_remaining_pct']:.1f}%")
 
     if st.button("Predict Live Chase Probability", type="primary", width="stretch"):
         balls_bowled = ov_comp * 6 + bl_in_ov

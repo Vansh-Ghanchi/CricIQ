@@ -11,6 +11,7 @@ sys.path.insert(0, str(ROOT))
 
 from src.analytics import format_official_over_balls
 from src.config import MODELS_DIR, canonical_venue, infer_chasing_winner
+from src.dls import compute_dls_par_score, compute_rain_revised_target
 from src.explainability import explain_linear_prediction, get_global_coefficients
 from src.player_ratings import summarize_xi
 from src.prediction_log import compute_log_summary
@@ -176,6 +177,23 @@ class TestCricIQCore(unittest.TestCase):
         self.assertIn("Opposition Scouting Dossier — Mumbai Indians", md)
         self.assertIn("SA Yadav", md)
         self.assertIn("JJ Bumrah", md)
+
+    def test_dls_par_and_rain_target(self):
+        # Simple monotonic synthetic resource grid: R(ov, wk)
+        grid = {wk: [round((ov / 20.0) * (100.0 - wk * 8.0), 1) for ov in range(21)] for wk in range(10)}
+        res_df = pd.DataFrame(grid, index=pd.Index(range(21), name="overs_left"))
+        # Start of chase -> par = 0, resource left = 100%
+        start = compute_dls_par_score(res_df, 180, 0, 0, 0, 0)
+        self.assertEqual(start["par_score"], 0)
+        self.assertAlmostEqual(start["resource_remaining_pct"], 100.0)
+        # Halfway (10 ov left, 0 wkts) -> 50% resource used -> par = 90
+        mid = compute_dls_par_score(res_df, 180, 10, 0, 0, 102)
+        self.assertEqual(mid["par_score"], 90)
+        self.assertEqual(mid["ahead_behind"], 12)
+        # Rain cut from 20 to 10 overs -> 50% of 180 = 90 -> target 91
+        rev = compute_rain_revised_target(res_df, 180, 10)
+        self.assertEqual(rev["revised_target"], 91)
+        self.assertAlmostEqual(rev["revised_rrr"], 9.1)
 
 
 if __name__ == "__main__":

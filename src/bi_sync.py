@@ -226,11 +226,88 @@ def save_match_replay_wp(engine, match_id: int, wp_detail_df: pd.DataFrame) -> i
     return len(rows)
 
 
+def sync_scouting_tables(engine, min_year: int = 2023, min_balls: int = 200) -> tuple[int, int]:
+    """Sync context-adjusted xRuns/RAE & RSB scouting tables into PostgreSQL for Power BI."""
+    from src.scouting import compute_xruns_and_scouting
+
+    era_label = f"{min_year}-2026"
+    bat_df, bowl_df = compute_xruns_and_scouting(engine, min_year=min_year, min_balls=min_balls)
+    with engine.begin() as conn:
+        conn.execute(text("TRUNCATE TABLE fact_batting_scouting_bi;"))
+        conn.execute(text("TRUNCATE TABLE fact_bowling_scouting_bi;"))
+        if len(bat_df) > 0:
+            bat_rows = [
+                {
+                    "player_name": str(r["Batter"]),
+                    "era_label": era_label,
+                    "role_archetype": str(r["Role Archetype"]),
+                    "runs": int(r["Runs"]),
+                    "balls": int(r["Balls"]),
+                    "strike_rate": float(r["SR"]),
+                    "xruns": float(r["xRuns"]),
+                    "rae": float(r["RAE"]),
+                    "rae_per_100b": float(r["RAE / 100b"]),
+                    "avg_entry_over": float(r["Avg Entry Ov"]),
+                    "pp_pct": float(r["PP %"]),
+                    "mid_pct": float(r["Mid %"]),
+                    "death_pct": float(r["Death %"]),
+                    "boundary_pct": float(r["Boundary %"]),
+                    "dot_pct": float(r["Dot %"]),
+                }
+                for _, r in bat_df.iterrows()
+            ]
+            conn.execute(text("""
+                INSERT INTO fact_batting_scouting_bi (
+                    player_name, era_label, role_archetype, runs, balls, strike_rate,
+                    xruns, rae, rae_per_100b, avg_entry_over,
+                    pp_pct, mid_pct, death_pct, boundary_pct, dot_pct
+                ) VALUES (
+                    :player_name, :era_label, :role_archetype, :runs, :balls, :strike_rate,
+                    :xruns, :rae, :rae_per_100b, :avg_entry_over,
+                    :pp_pct, :mid_pct, :death_pct, :boundary_pct, :dot_pct
+                )
+            """), bat_rows)
+        if len(bowl_df) > 0:
+            bowl_rows = [
+                {
+                    "player_name": str(r["Bowler"]),
+                    "era_label": era_label,
+                    "bowling_type": str(r["Type"]),
+                    "role_archetype": str(r["Role Archetype"]),
+                    "overs": str(r["Overs"]),
+                    "wickets": int(r["Wkts"]),
+                    "economy": float(r["Econ"]),
+                    "xeconomy": float(r["xEcon"]),
+                    "rsb": float(r["RSB"]),
+                    "rsb_per_over": float(r["RSB / Ov"]),
+                    "bowl_sr": float(r["Bowl SR"]) if pd.notna(r["Bowl SR"]) else None,
+                    "dot_pct": float(r["Dot %"]),
+                    "pp_pct": float(r["PP %"]),
+                    "mid_pct": float(r["Mid %"]),
+                    "death_pct": float(r["Death %"]),
+                }
+                for _, r in bowl_df.iterrows()
+            ]
+            conn.execute(text("""
+                INSERT INTO fact_bowling_scouting_bi (
+                    player_name, era_label, bowling_type, role_archetype, overs, wickets,
+                    economy, xeconomy, rsb, rsb_per_over, bowl_sr,
+                    dot_pct, pp_pct, mid_pct, death_pct
+                ) VALUES (
+                    :player_name, :era_label, :bowling_type, :role_archetype, :overs, :wickets,
+                    :economy, :xeconomy, :rsb, :rsb_per_over, :bowl_sr,
+                    :dot_pct, :pp_pct, :mid_pct, :death_pct
+                )
+            """), bowl_rows)
+    return len(bat_df), len(bowl_df)
+
+
 def main():
     engine = get_engine()
     ensure_bi_layer(engine)
     sync_model_artifacts(engine)
-    print("Power BI layer ensured & ML metrics/calibration synced to PostgreSQL!")
+    nb, nw = sync_scouting_tables(engine, min_year=2023, min_balls=200)
+    print(f"Power BI layer ensured, ML metrics synced, and scouting tables refreshed ({nb} batters, {nw} bowlers)!")
     with engine.connect() as conn:
         views = conn.execute(text(
             "SELECT viewname FROM pg_views WHERE schemaname = 'public' AND viewname LIKE 'vw_bi_%' ORDER BY viewname"

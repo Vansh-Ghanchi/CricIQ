@@ -24,6 +24,8 @@ Every ML prediction, 1st-innings projection, innings-break forecast, post-match 
    - `vw_bi_match_replay_wp` *(auto-saved ball-by-ball win-prob curves!)*
    - `vw_bi_venue_era_split` *(Pre-Impact Sub 2008–22 vs. Impact-Sub Era 2023–26)*
    - `vw_bi_squad_depth_2027` *(10-franchise role balance & retained vs. auction counts)*
+   - `vw_bi_batting_scouting` *(2023–26 xRuns/RAE, Avg Entry Ov & Role Archetypes)*
+   - `vw_bi_bowling_scouting` *(2023–26 xEcon/RSB, Pace/Spin & Role Archetypes)*
    - `fact_model_metrics_bi`
    - `fact_calibration_bi`
 
