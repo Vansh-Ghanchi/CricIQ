@@ -1166,46 +1166,76 @@ with tab5:
                 st.session_state["last_saved_replay_cnt"] = n_saved
             chaser_name = scores.loc[2, "team"]
             st.markdown(f"#### 📈 2nd Innings Win Probability Curve ({chaser_name} Chasing)")
-            wp_plot = replay["wp_df"].sort_values(["over_num", "ball_num", "ball_seq"]).copy()
-            ordered_overs = wp_plot["over_ball"].tolist()
-            # Show clean chronological ticks at the start of every over + final ball
-            tick_vals = [
-                lbl for idx, lbl in enumerate(ordered_overs)
-                if lbl.endswith(".1") or idx == len(ordered_overs) - 1
-            ]
-            wp_chart = (
-                alt.Chart(wp_plot)
-                .mark_line(color="#38BDF8", strokeWidth=2.5)
-                .encode(
-                    x=alt.X(
-                        "over_ball:O",
-                        sort=ordered_overs,
-                        title="Over.Ball (Chronological)",
-                        axis=alt.Axis(values=tick_vals, labelAngle=0),
-                    ),
-                    y=alt.Y(
-                        "chaser_wp_pct:Q",
-                        title=f"{chaser_name} Win %",
-                        scale=alt.Scale(domain=[0, 100]),
-                    ),
-                    tooltip=[
-                        alt.Tooltip("over_ball:N", title="Over.Ball"),
-                        alt.Tooltip("batter:N", title="Batter"),
-                        alt.Tooltip("bowler:N", title="Bowler"),
-                        alt.Tooltip("runs_total:Q", title="Runs"),
-                        alt.Tooltip("current_score:Q", title="Score"),
-                        alt.Tooltip("wickets_fallen:Q", title="Wkts"),
-                        alt.Tooltip("chaser_wp_pct:Q", title=f"{chaser_name} Win %"),
-                        alt.Tooltip("delta_wp_pct:Q", title="Δ Win %"),
-                    ],
+            wp_full = replay["wp_df"].sort_values(["over_num", "ball_num", "ball_seq"]).copy()
+            min_ov_disp = int(wp_full["over_num"].min()) + 1
+            max_ov_disp = int(wp_full["over_num"].max()) + 1
+            if max_ov_disp > min_ov_disp:
+                ov_range = st.slider(
+                    "Zoom Over Range (ball-by-ball labels shown for every delivery)",
+                    min_value=min_ov_disp,
+                    max_value=max_ov_disp,
+                    value=(min_ov_disp, max_ov_disp),
+                    key=f"rep_ov_zoom_{sel_mid}",
                 )
-                .properties(height=280)
-                .interactive()
+            else:
+                ov_range = (min_ov_disp, max_ov_disp)
+            wp_plot = wp_full[
+                (wp_full["over_num"] + 1 >= ov_range[0]) & (wp_full["over_num"] + 1 <= ov_range[1])
+            ].copy()
+            ordered_overs = wp_plot["over_ball"].tolist()
+            n_balls_shown = len(ordered_overs)
+            lbl_angle = -90 if n_balls_shown > 30 else 0
+            lbl_size = 8 if n_balls_shown > 80 else 10
+
+            shared_tooltip = [
+                alt.Tooltip("over_ball:N", title="Over.Ball"),
+                alt.Tooltip("batter:N", title="Batter"),
+                alt.Tooltip("bowler:N", title="Bowler"),
+                alt.Tooltip("runs_total:Q", title="Runs"),
+                alt.Tooltip("current_score:Q", title="Score"),
+                alt.Tooltip("wickets_fallen:Q", title="Wkts"),
+                alt.Tooltip("chaser_wp_pct:Q", title=f"{chaser_name} Win %"),
+                alt.Tooltip("delta_wp_pct:Q", title="Δ Win %"),
+            ]
+            base_enc = dict(
+                x=alt.X(
+                    "over_ball:O",
+                    sort=ordered_overs,
+                    title="Over.Ball (Every Delivery, Chronological)",
+                    axis=alt.Axis(
+                        values=ordered_overs,
+                        labelAngle=lbl_angle,
+                        labelFontSize=lbl_size,
+                        labelOverlap=False,
+                    ),
+                ),
+                y=alt.Y(
+                    "chaser_wp_pct:Q",
+                    title=f"{chaser_name} Win %",
+                    scale=alt.Scale(domain=[0, 100]),
+                ),
+                tooltip=shared_tooltip,
             )
+            wp_line = (
+                alt.Chart(wp_plot)
+                .mark_line(
+                    color="#38BDF8",
+                    strokeWidth=2.5,
+                    point=alt.OverlayMarkDef(color="#38BDF8", size=24),
+                )
+                .encode(**base_enc)
+            )
+            wp_wickets = (
+                alt.Chart(wp_plot[wp_plot["is_wicket"] == 1])
+                .mark_point(color="#EF4444", filled=True, size=90, opacity=0.95)
+                .encode(**base_enc)
+            )
+            wp_chart = (wp_line + wp_wickets).properties(height=320).interactive()
             st.altair_chart(wp_chart, width="stretch")
             st.caption(
-                f"✅ Ball-by-ball curve synced to PostgreSQL & Power BI (`vw_bi_match_replay_wp`, "
-                f"{st.session_state.get('last_saved_replay_cnt', len(replay['wp_df']))} deliveries)."
+                f"🔴 Red dots = Wickets • Showing **{n_balls_shown}** ball-by-ball deliveries (Overs {ov_range[0]}–{ov_range[1]}). "
+                f"Synced to PostgreSQL & Power BI (`vw_bi_match_replay_wp`, "
+                f"{st.session_state.get('last_saved_replay_cnt', len(wp_full))} deliveries)."
             )
 
         if len(replay["turning_points"]) > 0:
