@@ -16,10 +16,15 @@ from src.analytics import (
     get_match_replay,
     get_matchup,
     get_player_phase_profile,
+    get_player_playoff_vs_league,
     get_team_extras_summary,
+    get_team_home_away_split,
+    get_team_playoff_vs_league,
     get_team_rest_days,
     get_team_toss_history,
+    get_venue_extras_profile,
     load_innings_summary,
+    load_venue_meta_map,
 )
 from src.config import (
     MODELS_DIR,
@@ -219,6 +224,11 @@ def load_ipl_2027():
     return load_2027_data(get_db_engine())
 
 
+@st.cache_data
+def load_venue_meta():
+    return load_venue_meta_map(get_db_engine())
+
+
 def venue_chase_breakdown(all_matches: pd.DataFrame, venue_name: str):
     v_all = all_matches[all_matches["venue_name"] == venue_name]
     v_total = len(v_all)
@@ -263,6 +273,7 @@ metrics = load_model_metrics()
 ) = load_db_data()
 bat_ratings, bowl_ratings, team_last_xi, era_rpo = load_player_ratings()
 squads_2027_df, staff_2027_df = load_ipl_2027()
+venue_meta_map = load_venue_meta()
 active_2027_teams = staff_2027_df["team_name"].tolist() if len(staff_2027_df) > 0 else []
 
 pm_meta = metrics.get("prematch", {})
@@ -328,6 +339,18 @@ with tab1:
     s_v2.metric("Avg 2nd Innings Score", f"{avg2:.1f}")
     s_v3.metric("1st Inn Runs/Wkt", f"{rpw1:.1f}")
     s_v4.metric("2nd Inn Runs/Wkt", f"{rpw2:.1f}")
+
+    # Verified Stadium & Pitch Profile Card
+    vmeta = venue_meta_map.get(pm_venue)
+    if vmeta:
+        with st.expander(f"📐 Stadium & Pitch Profile — {pm_venue} ({vmeta.get('city', '')})", expanded=True):
+            vp1, vp2, vp3, vp4, vp5 = st.columns(5)
+            vp1.metric("Home Team", vmeta.get("home_team") or "Neutral")
+            vp2.metric("Straight Boundary", vmeta.get("straight_m") or "—")
+            vp3.metric("Square Boundary", vmeta.get("square_m") or "—")
+            vp4.metric("Altitude", f"{vmeta['altitude_m']} m" if pd.notna(vmeta.get("altitude_m")) else "—")
+            vp5.metric("Soil", vmeta.get("soil_type") or "—")
+            st.caption(f"**Pitch Nature:** {vmeta.get('pitch_nature', '')} — {vmeta.get('notes', '')}")
 
     # Venue Deep-Dive (Records, Target-Range Chase Table, Phase Profile)
     v_deep = compute_venue_deep_dive(inn_summary_df, pm_venue)
@@ -414,31 +437,37 @@ with tab1:
     })
     st.dataframe(comp_df, width="stretch", hide_index=True)
 
-    # Toss Tendency, Extras Discipline & Rest Days (DB-backed)
+    # Toss Tendency, Home/Away, Playoffs, Extras Discipline & Rest Days (DB-backed)
     th1 = get_team_toss_history(all_matches_df, team1, pm_venue)
     th2 = get_team_toss_history(all_matches_df, team2, pm_venue)
+    ha1 = get_team_home_away_split(inn_summary_df, venue_meta_map, team1)
+    ha2 = get_team_home_away_split(inn_summary_df, venue_meta_map, team2)
+    po1 = get_team_playoff_vs_league(inn_summary_df, team1)
+    po2 = get_team_playoff_vs_league(inn_summary_df, team2)
     ex1_s = get_team_extras_summary(engine, team1)
     ex2_s = get_team_extras_summary(engine, team2)
     rd1 = get_team_rest_days(all_matches_df, team1)
     rd2 = get_team_rest_days(all_matches_df, team2)
-    with st.expander("📋 Toss Tendencies, Bowling Extras & Last Match Gap"):
+    with st.expander("📋 Home/Away, Playoffs, Toss Tendencies, Extras & Rest Gap"):
         t_df = pd.DataFrame([
             {
                 "Team": team1,
-                "Toss Win %": f"{th1['toss_win_pct']}%",
-                "Bowl First %": f"{th1['field_pct']}%",
-                "At Venue Bowl %": f"{th1['venue_field_pct']}%" if th1["venue_field_pct"] is not None else "—",
+                "Home Win %": f"{ha1['home_pct']}% ({ha1['home_n']})" if ha1["home_pct"] is not None else "—",
+                "Away Win %": f"{ha1['away_pct']}% ({ha1['away_n']})" if ha1["away_pct"] is not None else "—",
+                "Playoffs Win %": f"{po1['playoff_pct']}% ({po1['playoff_n']})" if po1["playoff_pct"] is not None else "—",
+                "Toss Bowl %": f"{th1['field_pct']}%",
+                "Venue Bowl %": f"{th1['venue_field_pct']}%" if th1["venue_field_pct"] is not None else "—",
                 "Avg Extras/Inn": ex1_s["avg_extras"],
-                "Avg Wides/Inn": ex1_s["avg_wides"],
                 "Last Match": rd1["last_date"] or "—",
             },
             {
                 "Team": team2,
-                "Toss Win %": f"{th2['toss_win_pct']}%",
-                "Bowl First %": f"{th2['field_pct']}%",
-                "At Venue Bowl %": f"{th2['venue_field_pct']}%" if th2["venue_field_pct"] is not None else "—",
+                "Home Win %": f"{ha2['home_pct']}% ({ha2['home_n']})" if ha2["home_pct"] is not None else "—",
+                "Away Win %": f"{ha2['away_pct']}% ({ha2['away_n']})" if ha2["away_pct"] is not None else "—",
+                "Playoffs Win %": f"{po2['playoff_pct']}% ({po2['playoff_n']})" if po2["playoff_pct"] is not None else "—",
+                "Toss Bowl %": f"{th2['field_pct']}%",
+                "Venue Bowl %": f"{th2['venue_field_pct']}%" if th2["venue_field_pct"] is not None else "—",
                 "Avg Extras/Inn": ex2_s["avg_extras"],
-                "Avg Wides/Inn": ex2_s["avg_wides"],
                 "Last Match": rd2["last_date"] or "—",
             },
         ])
@@ -619,8 +648,16 @@ with tab2:
             )
             st.success(f"Logged projection #{rid} to `fact_prediction_log`.")
 
+    vext = get_venue_extras_profile(engine, i1_venue)
+    if vext["matches"] > 0:
+        st.caption(
+            f"📏 **Avg Match Extras at {i1_venue}** ({vext['matches']} matches): "
+            f"**{vext['avg_total']}** total/match | Wides: **{vext['avg_wides']}** | "
+            f"No-Balls: **{vext['avg_noballs']}** | Byes: **{vext['avg_byes']}** | Leg-Byes: **{vext['avg_legbyes']}**"
+        )
+
     st.divider()
-    st.markdown("#### 📊 Player Phase Profile (Powerplay / Middle / Death)")
+    st.markdown("#### 📊 Player Phase & Clutch Profile (League vs. Playoffs)")
     default_idx = all_players.index("V Kohli") if "V Kohli" in all_players else 0
     prof_player = st.selectbox("Select Player", all_players, index=default_idx, key="phase_player")
     bat_ph, bowl_ph = get_player_phase_profile(engine, prof_player)
@@ -637,6 +674,11 @@ with tab2:
             st.dataframe(bowl_ph, width="stretch", hide_index=True)
         else:
             st.caption("No IPL bowling deliveries recorded.")
+
+    clutch_df = get_player_playoff_vs_league(engine, prof_player)
+    if len(clutch_df) > 0:
+        st.markdown("**Clutch Record: League vs. Playoffs / Knockouts**")
+        st.dataframe(clutch_df, width="stretch", hide_index=True)
 
 # ==========================================================
 # TAB 3: INNINGS BREAK (TARGET ANALYSIS & STRATEGY)
@@ -1080,15 +1122,32 @@ with tab6:
 # ==========================================================
 with tab7:
     st.subheader("IPL 2027 Hub — Verified Auction Squads, Coaching Staff & Title Projection")
+    st.info(
+        "📅 **Official IPL 2027 Window:** **March 27, 2027 – May 30, 2027** (74 matches, 10 teams; "
+        "opener expected at M Chinnaswamy Stadium, Bengaluru hosted by defending champions RCB). "
+        "*Day-by-day fixture list pending BCCI release.*"
+    )
     st.caption(
         "Sources cross-checked post-Dec 16, 2026 Goa mini-auction (iplt20.com, thehindu.com, wikipedia.org, "
         "official franchise sites, crictracker.com, mykhel.com, mrcricketuae.com). "
         "Unannounced official vice-captains & unnamed support roles are honestly labeled."
     )
 
+    # Interactive What-If Injury / Unavailability Override
+    all_2027_names = sorted(squads_2027_df["player_name"].unique().tolist())
+    what_if_out = st.multiselect(
+        "🚑 What-If Injury / Unavailable Simulator (temporarily rule out players & re-simulate 2027)",
+        all_2027_names,
+        default=[],
+        key="sim_2027_out",
+    )
+    eff_squads = squads_2027_df.copy()
+    if what_if_out:
+        eff_squads.loc[eff_squads["player_name"].isin(what_if_out), "is_available"] = False
+
     # 1. Monte Carlo IPL 2027 Season Simulation
     strength_2027 = get_2027_team_strength_table(
-        squads_2027_df, staff_2027_df, bat_ratings, bowl_ratings, team_elo, matches_df
+        eff_squads, staff_2027_df, bat_ratings, bowl_ratings, team_elo, matches_df
     )
     sim_n = st.slider("Monte Carlo Season Simulations", min_value=500, max_value=3000, value=1000, step=500, key="sim_2027_n")
     sim_df = simulate_ipl_2027_season(strength_2027, prematch_model, matches_df, n_sims=sim_n, seed=2027)

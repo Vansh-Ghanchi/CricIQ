@@ -640,3 +640,104 @@ def get_team_extras_summary(engine, team_name: str) -> dict:
         "avg_wides": float(r["avg_wides"]),
         "avg_noballs": float(r["avg_noballs"]),
     }
+
+
+def load_venue_meta_map(engine) -> dict[str, dict]:
+    """Load verified physical & pitch specs keyed by canonical venue name."""
+    df = pd.read_sql(text("SELECT * FROM dim_venue_meta"), engine)
+    return df.set_index("canonical_venue").to_dict("index")
+
+
+def get_team_home_away_split(inn_summary: pd.DataFrame, venue_meta_map: dict, team_name: str) -> dict:
+    """Compute Home vs Away win % using dim_venue_meta.home_team mappings."""
+    m = inn_summary[(inn_summary["innings"] == 1) & inn_summary["winner"].notna()].copy()
+    tm = m[(m["team1"] == team_name) | (m["team2"] == team_name)].copy()
+    home_venues = {v for v, info in venue_meta_map.items() if info.get("home_team") == team_name}
+    home = tm[tm["venue_name"].isin(home_venues)]
+    away = tm[~tm["venue_name"].isin(home_venues)]
+    return {
+        "home_n": len(home),
+        "home_wins": int((home["winner"] == team_name).sum()),
+        "home_pct": round(float((home["winner"] == team_name).mean() * 100.0), 1) if len(home) > 0 else None,
+        "away_n": len(away),
+        "away_wins": int((away["winner"] == team_name).sum()),
+        "away_pct": round(float((away["winner"] == team_name).mean() * 100.0), 1) if len(away) > 0 else None,
+    }
+
+
+def get_team_playoff_vs_league(inn_summary: pd.DataFrame, team_name: str) -> dict:
+    """Compare team win % in League vs Playoff/Knockout matches."""
+    m = inn_summary[(inn_summary["innings"] == 1) & inn_summary["winner"].notna()].copy()
+    tm = m[(m["team1"] == team_name) | (m["team2"] == team_name)].copy()
+    lg = tm[tm["stage"] == "League"]
+    po = tm[tm["stage"] != "League"]
+    return {
+        "league_n": len(lg),
+        "league_pct": round(float((lg["winner"] == team_name).mean() * 100.0), 1) if len(lg) > 0 else None,
+        "playoff_n": len(po),
+        "playoff_wins": int((po["winner"] == team_name).sum()),
+        "playoff_pct": round(float((po["winner"] == team_name).mean() * 100.0), 1) if len(po) > 0 else None,
+    }
+
+
+def get_player_playoff_vs_league(engine, player_name: str) -> pd.DataFrame:
+    """Clutch pressure batting split: League vs Playoffs/Knockouts."""
+    df = pd.read_sql(text("""
+        SELECT
+            CASE WHEN m.stage = 'League' THEN 'League' ELSE 'Playoffs / Knockouts' END AS stage_group,
+            COUNT(DISTINCT d.match_id) AS matches,
+            SUM(d.runs_batter) AS runs,
+            COUNT(*) FILTER (WHERE d.extras_type IS NULL OR d.extras_type NOT LIKE '%wides%') AS balls,
+            COUNT(*) FILTER (WHERE d.runs_batter = 4) AS fours,
+            COUNT(*) FILTER (WHERE d.runs_batter = 6) AS sixes
+        FROM fact_delivery d
+        JOIN fact_match m ON d.match_id = m.match_id
+        JOIN dim_player p ON d.batter_id = p.player_id
+        WHERE d.innings IN (1, 2) AND p.player_name = :pname
+        GROUP BY stage_group
+    """), engine, params={"pname": player_name})
+    if len(df) > 0:
+        df["SR"] = (df["runs"] * 100.0 / df["balls"].replace(0, np.nan)).round(1)
+        df = df.rename(columns={
+            "stage_group": "Stage", "matches": "Matches",
+            "runs": "Runs", "balls": "Balls", "fours": "4s", "sixes": "6s",
+        })
+    return df
+
+
+def get_venue_extras_profile(engine, canonical_venue_name: str) -> dict:
+    """Average extras conceded per match (wides, no-balls, byes, leg-byes) at a canonical venue."""
+    df = pd.read_sql(text("""
+        WITH match_ext AS (
+            SELECT d.match_id,
+                   SUM(d.runs_extras) AS total_ext,
+                   COUNT(*) FILTER (WHERE d.extras_type LIKE '%wides%') AS wides,
+                   COUNT(*) FILTER (WHERE d.extras_type LIKE '%noballs%') AS noballs,
+                   SUM(d.runs_extras) FILTER (WHERE d.extras_type = 'byes') AS byes,
+                   SUM(d.runs_extras) FILTER (WHERE d.extras_type = 'legbyes') AS legbyes
+            FROM fact_delivery d
+            JOIN fact_match m ON d.match_id = m.match_id
+            JOIN dim_venue v ON m.venue_id = v.venue_id
+            WHERE d.innings IN (1, 2)
+              AND COALESCE(v.canonical_venue, v.venue_name) = :vname
+            GROUP BY d.match_id
+        )
+        SELECT COUNT(*) AS matches,
+               ROUND(AVG(total_ext), 1) AS avg_total,
+               ROUND(AVG(wides), 1) AS avg_wides,
+               ROUND(AVG(noballs), 1) AS avg_noballs,
+               ROUND(AVG(COALESCE(byes, 0)), 1) AS avg_byes,
+               ROUND(AVG(COALESCE(legbyes, 0)), 1) AS avg_legbyes
+        FROM match_ext
+    """), engine, params={"vname": canonical_venue_name})
+    if len(df) == 0 or int(df["matches"].iloc[0] or 0) == 0:
+        return {"matches": 0, "avg_total": 0.0, "avg_wides": 0.0, "avg_noballs": 0.0, "avg_byes": 0.0, "avg_legbyes": 0.0}
+    r = df.iloc[0]
+    return {
+        "matches": int(r["matches"]),
+        "avg_total": float(r["avg_total"]),
+        "avg_wides": float(r["avg_wides"]),
+        "avg_noballs": float(r["avg_noballs"]),
+        "avg_byes": float(r["avg_byes"]),
+        "avg_legbyes": float(r["avg_legbyes"]),
+    }

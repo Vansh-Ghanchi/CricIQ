@@ -115,6 +115,18 @@ CREATE TABLE IF NOT EXISTS dim_franchise_staff_2027 (
     overseas_count INT
 );
 
+CREATE TABLE IF NOT EXISTS dim_venue_meta (
+    canonical_venue VARCHAR(150) PRIMARY KEY,
+    home_team VARCHAR(100),
+    city VARCHAR(100),
+    straight_m VARCHAR(30),
+    square_m VARCHAR(30),
+    altitude_m INT,
+    soil_type VARCHAR(60),
+    pitch_nature VARCHAR(80),
+    notes VARCHAR(250)
+);
+
 -- 7. Manual B-Tree Indexes (Fast Joins & Aggregations)
 CREATE INDEX IF NOT EXISTS idx_delivery_match ON fact_delivery(match_id);
 CREATE INDEX IF NOT EXISTS idx_delivery_batter ON fact_delivery(batter_id);

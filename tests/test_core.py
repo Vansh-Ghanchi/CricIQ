@@ -13,6 +13,7 @@ from src.config import MODELS_DIR, canonical_venue, infer_chasing_winner
 from src.explainability import explain_linear_prediction, get_global_coefficients
 from src.player_ratings import summarize_xi
 from src.prediction_log import compute_log_summary
+from src.season_2027 import pick_best_available_xi
 
 
 class TestCricIQCore(unittest.TestCase):
@@ -98,6 +99,25 @@ class TestCricIQCore(unittest.TestCase):
         })
         pred_score = float(i1.predict(i1_row)[0])
         self.assertTrue(90.0 <= pred_score <= 300.0 and np.isfinite(pred_score))
+
+    def test_pick_best_available_xi_constraints(self):
+        sq = pd.DataFrame([
+            {"team_name": "T", "player_name": "Cap", "db_player_name": "Cap", "role": "Batter", "is_overseas": False, "price_cr": 18.0, "is_captain": True, "is_available": True},
+            {"team_name": "T", "player_name": "WK1", "db_player_name": "WK1", "role": "WK-Batter", "is_overseas": True, "price_cr": 10.0, "is_captain": False, "is_available": True},
+            {"team_name": "T", "player_name": "OutStar", "db_player_name": "OutStar", "role": "Batter", "is_overseas": True, "price_cr": 20.0, "is_captain": False, "is_available": False},
+            *[{"team_name": "T", "player_name": f"OSB{i}", "db_player_name": f"OSB{i}", "role": "Bowler", "is_overseas": True, "price_cr": 12.0, "is_captain": False, "is_available": True} for i in range(5)],
+            *[{"team_name": "T", "player_name": f"IND{i}", "db_player_name": f"IND{i}", "role": "Batter" if i < 4 else "Bowler", "is_overseas": False, "price_cr": 5.0, "is_captain": False, "is_available": True} for i in range(9)],
+        ])
+        bat = {"Cap": 2.0, "WK1": 2.5, "OutStar": 9.0, **{f"IND{i}": 1.0 for i in range(4)}}
+        bowl = {**{f"OSB{i}": 4.0 for i in range(5)}, **{f"IND{i}": 1.5 for i in range(4, 9)}}
+        xi = pick_best_available_xi(sq, "T", bat, bowl, max_overseas=4)
+        names = [p["player_name"] for p in xi]
+        self.assertEqual(len(xi), 11)
+        self.assertEqual(len(set(names)), 11)
+        self.assertIn("Cap", names)
+        self.assertIn("WK1", names)
+        self.assertNotIn("OutStar", names)
+        self.assertLessEqual(sum(1 for p in xi if p["is_overseas"]), 4)
 
 
 if __name__ == "__main__":
