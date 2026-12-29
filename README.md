@@ -1,6 +1,18 @@
 # 🏏 CricIQ v2 — Full-Lifecycle IPL Match Intelligence & Prediction Platform
 
-An end-to-end cricket analytics and machine learning platform built on a **PostgreSQL Star Schema (`295,557` regulation deliveries; `295,732` total incl. Super Overs)**, featuring **official T20 legal-ball domain rules**, **historical stadium canonicalization**, **live weather/dew/wind/cloud/pressure/UV integration**, **exact linear model explainability**, a **persistent prediction audit log**, **verified IPL 2027 auction squads/captains/coaching staff (`249` players post-Dec 16, 2026 Goa mini-auction)**, and a **7-tab match lifecycle & IPL 2027 simulator** (`Pre-Match & Toss` → `1st Innings` → `Innings Break` → `2nd Innings Chase` → `Post-Match Replay` → `Audit & Explainability` → `IPL 2027 Hub`).
+![CricIQ CI](https://github.com/Vansh-Ghanchi/CricIQ/actions/workflows/ci.yml/badge.svg)
+
+An end-to-end cricket analytics and machine learning platform built on a **PostgreSQL Star Schema (`295,557` regulation deliveries; `295,732` total incl. Super Overs)**, featuring **official ICC/BCCI legal-ball & `0.1–19.6` ball-by-ball notation**, **historical stadium canonicalization**, **live weather/dew/wind/cloud/pressure/UV integration**, **exact linear model explainability**, **context-adjusted `xRuns`/`RAE`, `RSB`, `WPA` & Opposition Dossier exports**, a **persistent prediction audit log**, **verified IPL 2027 auction squads/captains/coaching staff (`249` players post-Dec 16, 2026 Goa mini-auction)**, and an **8-tab match lifecycle, IPL 2027 simulator & Scouting Lab** (`Pre-Match & Toss` → `1st Innings` → `Innings Break` → `2nd Innings Chase` → `Post-Match Replay` → `Audit & Explainability` → `IPL 2027 Hub` → `Scouting & xRuns Lab`).
+
+```mermaid
+flowchart LR
+    A["Cricsheet / CricLogs\n(2008–2026, 295,732 balls)"] --> B["Python ETL + Official\nT20 Rules & Aliasing"]
+    B --> C[("PostgreSQL 19\nStar Schema + 3 MVs\n19 Constraints")]
+    C --> D["scikit-learn ML\nPre-Match | 1st Inn | Chase v2\n(4-Yr Time-Split CV)"]
+    D --> E["Streamlit 8-Tab App\n(Live Weather + Scouting Lab)"]
+    E -- "Auto-sync every\nprediction, replay & sim" --> C
+    C -- "11 DirectQuery\nvw_bi_* Views" --> F["Power BI Dashboard\n(Theme + DAX Pack)"]
+```
 
 ---
 
@@ -20,6 +32,19 @@ An end-to-end cricket analytics and machine learning platform built on a **Postg
   - Short-circuits to `100.0%` when the target is reached (`score >= target`).
   - **Official Cricket Rules:** Excludes **wides** from batter balls faced/strike rate (`extras_type NOT LIKE '%wides%'`) and excludes **wides + no-balls** from legal balls bowled across ML features and SQL analytics.
   - **Global Recent T20 Form:** Displays batters' last-180-day form across T20I/BBL/SA20/ILT20.
+- **8️⃣ Scouting & xRuns Lab (`src/scouting.py`):**
+  - Context-adjusted **Expected Runs (`xRuns` / `RAE`)** & **Expected Economy (`xEcon` / `RSB`)** conditioned on `(Era: 2008–22 vs 2023–26, Phase, Wickets-in-Hand bucket)`.
+  - **Interpretable Role Archetypes** (`Powerplay Aggressor`, `Middle Anchor`, `Death Finisher`, `New-Ball Strike`, `Middle Choke`, `Death Specialist`).
+  - **Match Win Probability Added (`WPA`)** tables inside Tab 5 Post-Match Replay.
+  - **One-Click Opposition Scouting Dossier** (`.md` export) for pre-match team meetings.
+
+---
+
+## 🛠️ Real Cricket Data Bugs Caught & Fixed (Portfolio Highlights)
+- **`9,023` overs (`18.9%` of IPL history)** had raw `ball_num > 6` due to wides/no-balls (e.g., 2008 Final winning run displayed as `19.7`); fixed to official ICC/BCCI `0.1–19.6` + `wd`/`nb` notation while honestly preserving the `4` genuine historic 7-legal-ball umpire miscounts.
+- **`118` season labels shifted** (`2007→2008`, `2009→2010`), **`16` Super Over ties** missing winners (computed from `fact_delivery` innings `3–6`), and **`19` `retired hurt` rows** wrongly flagged as wickets (`is_wicket = 0`).
+- **Multicollinearity & winner-selection bias** fixed in Pre-Match ML (`t1/t2/diff` → orthogonal symmetric diffs + strictly pre-match `team_last_xi` ratings).
+- **2 false fuzzy-match mappings** caught in IPL 2027 auction seeding (`Rahul Kumar → R Vinay Kumar`, `Navpreet Singh → NB Singh`) replaced with exact zero-false-positive mappings (`190 / 249`).
 
 ---
 

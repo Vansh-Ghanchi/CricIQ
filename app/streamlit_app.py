@@ -56,6 +56,11 @@ from src.prediction_log import (
     load_prediction_log,
     resolve_prediction,
 )
+from src.scouting import (
+    build_opposition_dossier_markdown,
+    compute_match_wpa,
+    compute_xruns_and_scouting,
+)
 from src.season_2027 import (
     get_2027_squad_depth_matrix,
     get_2027_team_strength_table,
@@ -258,6 +263,11 @@ def load_player_meta():
 
 
 @st.cache_data
+def load_scouting_lab(min_year: int, min_balls: int):
+    return compute_xruns_and_scouting(get_db_engine(), min_year=min_year, min_balls=min_balls)
+
+
+@st.cache_data
 def load_team_rosters():
     return get_team_historical_rosters(get_db_engine())
 
@@ -362,9 +372,9 @@ i1_mae_lbl = f"{i1_mae:.2f} CV MAE" if "cv_time_mae" in i1_meta else (f"{i1_mae:
 ch_auc_lbl = f"{ch_meta['cv_time_roc_auc']:.4f} CV AUC" if "cv_time_roc_auc" in ch_meta else (f"{ch_meta['roc_auc']:.4f} AUC" if "roc_auc" in ch_meta else "Live Chase")
 
 st.title("🏏 CricIQ v2: Complete IPL Match Lifecycle Platform")
-st.caption("Pre-Match & Toss → 1st Innings → Innings Break → 2nd Innings Live Chase → Post-Match Replay → Audit & Explainability → IPL 2027 Hub")
+st.caption("Pre-Match & Toss → 1st Innings → Innings Break → 2nd Innings Live Chase → Post-Match Replay → Audit & Explainability → IPL 2027 Hub → Scouting & xRuns Lab")
 
-tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
+tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8 = st.tabs([
     "1️⃣ Pre-Match & Toss",
     f"2️⃣ 1st Innings ({i1_mae_lbl})",
     "3️⃣ Innings Break",
@@ -372,6 +382,7 @@ tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
     "5️⃣ Post-Match Replay",
     "6️⃣ Audit & Explainability",
     "7️⃣ IPL 2027 Hub",
+    "8️⃣ Scouting & xRuns Lab",
 ])
 
 # ==========================================================
@@ -1242,6 +1253,19 @@ with tab5:
             st.markdown("#### 🔥 Top 3 Turning Points (Biggest Win-Probability Swings)")
             st.dataframe(replay["turning_points"], width="stretch", hide_index=True)
 
+        if len(replay.get("wp_df", [])) > 0:
+            bat_wpa, bowl_wpa = compute_match_wpa(replay["wp_df"])
+            if len(bat_wpa) > 0 or len(bowl_wpa) > 0:
+                st.markdown("#### ⚡ Win Probability Added (WPA — Chase Impact)")
+                st.caption("Positive WPA always means good impact for that player (+ for chasing batters, + for defending bowlers).")
+                wc1, wc2 = st.columns(2)
+                with wc1:
+                    st.markdown("**Chasing Batters WPA**")
+                    st.dataframe(bat_wpa, width="stretch", hide_index=True)
+                with wc2:
+                    st.markdown("**Defending Bowlers WPA**")
+                    st.dataframe(bowl_wpa, width="stretch", hide_index=True)
+
         if len(replay.get("ball_log_df", [])) > 0:
             with st.expander("📋 Full Ball-by-Ball Log (2nd Innings — Official 0.1–19.6 Notation)"):
                 st.dataframe(replay["ball_log_df"], width="stretch", hide_index=True)
@@ -1489,3 +1513,110 @@ with tab7:
         ]["player_name"].tolist()
         if bench_names:
             st.caption(f"**Bench / Reserves ({len(bench_names)}):** " + ", ".join(bench_names))
+
+# ==========================================================
+# TAB 8: BCCI / FRANCHISE SCOUTING LAB (xRuns, RSB & DOSSIER)
+# ==========================================================
+with tab8:
+    st.subheader("Scouting & Value Lab — Context-Adjusted xRuns (RAE), RSB & Opposition Dossier")
+    st.caption(
+        "Empirical baselines conditioned on **(Era: 2008–22 vs 2023–26, Phase: PP/Mid/Death, Wickets-in-Hand bucket)** "
+        "across all 295,557 regulation IPL deliveries using official T20 legal-ball rules."
+    )
+
+    sc_c1, sc_c2 = st.columns([1.2, 1])
+    with sc_c1:
+        sc_era = st.selectbox(
+            "Analysis Window",
+            [("Impact-Sub Era (2023–2026)", 2023), ("Modern IPL (2020–2026)", 2020), ("All-Time IPL (2008–2026)", 2008)],
+            format_func=lambda x: x[0],
+            index=1,
+            key="sc_era",
+        )
+    with sc_c2:
+        sc_min_balls = st.slider("Min Balls Faced / Legal Balls Bowled", min_value=100, max_value=800, value=250, step=50, key="sc_min_b")
+
+    bat_sc, bowl_sc = load_scouting_lab(sc_era[1], sc_min_balls)
+
+    st.markdown("#### 🏏 Batting Value: Runs Above Expected (`RAE = Runs − xRuns`) & Role Archetypes")
+    if len(bat_sc) > 0:
+        b_roles = ["All Roles"] + sorted(bat_sc["Role Archetype"].unique().tolist())
+        sel_b_role = st.selectbox("Filter Batter Role", b_roles, key="sc_b_role")
+        b_view = bat_sc if sel_b_role == "All Roles" else bat_sc[bat_sc["Role Archetype"] == sel_b_role]
+        b_scatter = (
+            alt.Chart(b_view)
+            .mark_circle(size=85, opacity=0.85)
+            .encode(
+                x=alt.X("SR:Q", title="Strike Rate", scale=alt.Scale(zero=False)),
+                y=alt.Y("RAE / 100b:Q", title="Runs Above Expected / 100 Balls"),
+                color=alt.Color("Role Archetype:N", title="Role"),
+                tooltip=["Batter", "Role Archetype", "Runs", "Balls", "SR", "xRuns", "RAE", "RAE / 100b", "Avg Entry Ov", "Dot %"],
+            )
+            .properties(height=300)
+            .interactive()
+        )
+        st.altair_chart(b_scatter, width="stretch")
+        st.dataframe(b_view.head(30), width="stretch", hide_index=True)
+    else:
+        st.info("No batters meet the selected ball threshold.")
+
+    st.divider()
+    st.markdown("#### 🎯 Bowling Value: Runs Saved vs. Expected (`RSB = xRuns Allowed − Runs Conceded`)")
+    if len(bowl_sc) > 0:
+        bw_c1, bw_c2 = st.columns(2)
+        with bw_c1:
+            bw_types = ["All Types"] + sorted(bowl_sc["Type"].unique().tolist())
+            sel_bw_type = st.selectbox("Filter Pace / Spin", bw_types, key="sc_bw_type")
+        with bw_c2:
+            bw_roles = ["All Roles"] + sorted(bowl_sc["Role Archetype"].unique().tolist())
+            sel_bw_role = st.selectbox("Filter Bowler Role", bw_roles, key="sc_bw_role")
+        bw_view = bowl_sc.copy()
+        if sel_bw_type != "All Types":
+            bw_view = bw_view[bw_view["Type"] == sel_bw_type]
+        if sel_bw_role != "All Roles":
+            bw_view = bw_view[bw_view["Role Archetype"] == sel_bw_role]
+        if len(bw_view) > 0:
+            bw_scatter = (
+                alt.Chart(bw_view)
+                .mark_circle(size=85, opacity=0.85)
+                .encode(
+                    x=alt.X("Econ:Q", title="Economy Rate (lower = tighter)", scale=alt.Scale(zero=False)),
+                    y=alt.Y("RSB / Ov:Q", title="Runs Saved vs Expected / Over (higher = better)"),
+                    color=alt.Color("Role Archetype:N", title="Role"),
+                    shape=alt.Shape("Type:N", title="Type"),
+                    tooltip=["Bowler", "Type", "Role Archetype", "Overs", "Wkts", "Econ", "xEcon", "RSB", "RSB / Ov", "Dot %"],
+                )
+                .properties(height=300)
+                .interactive()
+            )
+            st.altair_chart(bw_scatter, width="stretch")
+            st.dataframe(bw_view.head(30), width="stretch", hide_index=True)
+    else:
+        st.info("No bowlers meet the selected ball threshold.")
+
+    st.divider()
+    st.markdown("#### 📄 One-Click Pre-Match Opposition Scouting Dossier (Coach-Ready Export)")
+    dos_team = st.selectbox("Select Opponent Franchise (IPL 2027)", active_2027_teams, key="sc_dos_team")
+    dos_staff = staff_2027_df[staff_2027_df["team_name"] == dos_team].iloc[0].to_dict() if dos_team in active_2027_teams else None
+    dos_xi = pick_best_available_xi(squads_2027_df, dos_team, bat_ratings, bowl_ratings)
+    dos_db_keys = squads_2027_df[squads_2027_df["team_name"] == dos_team]["db_player_name"].dropna().tolist()
+    dos_md = build_opposition_dossier_markdown(
+        team_name=dos_team,
+        staff_row=dos_staff,
+        best_xi=dos_xi,
+        bat_scouting=bat_sc,
+        bowl_scouting=bowl_sc,
+        squad_db_keys=dos_db_keys,
+        home_away=get_team_home_away_split(inn_summary_df, venue_meta_map, dos_team),
+        playoff_split=get_team_playoff_vs_league(inn_summary_df, dos_team),
+        dismissal_mix=get_team_dismissal_mix(engine, dos_team),
+    )
+    st.download_button(
+        label=f"⬇️ Download {dos_team} Scouting Dossier (.md)",
+        data=dos_md,
+        file_name=f"criciq_dossier_{dos_team.lower().replace(' ', '_')}.md",
+        mime="text/markdown",
+        type="primary",
+    )
+    with st.expander("Preview Scouting Dossier"):
+        st.markdown(dos_md)

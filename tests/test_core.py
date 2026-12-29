@@ -14,6 +14,7 @@ from src.config import MODELS_DIR, canonical_venue, infer_chasing_winner
 from src.explainability import explain_linear_prediction, get_global_coefficients
 from src.player_ratings import summarize_xi
 from src.prediction_log import compute_log_summary
+from src.scouting import build_opposition_dossier_markdown, compute_match_wpa
 from src.season_2027 import get_2027_squad_depth_matrix, pick_best_available_xi
 
 
@@ -150,6 +151,31 @@ class TestCricIQCore(unittest.TestCase):
             ["0.1", "0.2 (wd)", "0.2", "19.1", "19.2 (wd)", "19.2 (wd2)", "19.2 (nb3)", "19.2", "19.3", "19.4", "19.5", "19.6"],
         )
         self.assertEqual(len(labels), len(set(labels)))
+
+    def test_compute_match_wpa_and_dossier(self):
+        wp_df = pd.DataFrame([
+            {"ball_seq": 1, "batter": "A", "bowler": "X", "runs_total": 6, "is_wicket": 0, "delta_wp_pct": 8.0},
+            {"ball_seq": 2, "batter": "A", "bowler": "X", "runs_total": 0, "is_wicket": 1, "delta_wp_pct": -14.0},
+            {"ball_seq": 3, "batter": "B", "bowler": "Y", "runs_total": 4, "is_wicket": 0, "delta_wp_pct": 5.0},
+        ])
+        bat_wpa, bowl_wpa = compute_match_wpa(wp_df)
+        # Batter B: +5.0, Batter A: -6.0; Bowler X: +6.0 (inverted sign), Bowler Y: -5.0
+        self.assertAlmostEqual(float(bat_wpa.iloc[0]["WPA"]), 5.0)
+        self.assertEqual(bat_wpa.iloc[0]["Batter" if "Batter" in bat_wpa.columns else "batter"], "B")
+        self.assertAlmostEqual(float(bowl_wpa.iloc[0]["WPA"]), 6.0)
+        self.assertEqual(bowl_wpa.iloc[0]["bowler"], "X")
+
+        md = build_opposition_dossier_markdown(
+            "Mumbai Indians",
+            {"captain": "Hardik Pandya", "head_coach": "Mahela Jayawardene"},
+            [{"player_name": "Hardik Pandya", "is_captain": True, "is_overseas": False}],
+            pd.DataFrame([{"Batter": "SA Yadav", "Role Archetype": "Death Finisher", "Runs": 500, "SR": 175.0, "RAE": 95.2, "RAE / 100b": 33.1, "Avg Entry Ov": 6.5}]),
+            pd.DataFrame([{"Bowler": "JJ Bumrah", "Type": "Pace", "Role Archetype": "All-Phase Enforcer", "Wkts": 20, "Econ": 6.4, "xEcon": 8.9, "RSB": 75.0, "RSB / Ov": 2.5}]),
+            ["SA Yadav", "JJ Bumrah"],
+        )
+        self.assertIn("Opposition Scouting Dossier — Mumbai Indians", md)
+        self.assertIn("SA Yadav", md)
+        self.assertIn("JJ Bumrah", md)
 
 
 if __name__ == "__main__":
