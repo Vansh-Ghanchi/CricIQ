@@ -1,0 +1,80 @@
+// ============================================================================
+// CricIQ v2 — Power BI DAX Measures Pack
+// Paste into a blank _Measures table (Modeling -> New Measure)
+// ============================================================================
+
+// --- League & Historical KPIs (vw_bi_matches) ---
+Total Matches = COUNTROWS(vw_bi_matches)
+
+Decided Matches =
+CALCULATE(
+    COUNTROWS(vw_bi_matches),
+    vw_bi_matches[result_type] IN {"runs", "wickets"}
+)
+
+Super Over Ties =
+CALCULATE(COUNTROWS(vw_bi_matches), vw_bi_matches[result_type] = "tie")
+
+No Results =
+CALCULATE(COUNTROWS(vw_bi_matches), vw_bi_matches[result_type] = "no result")
+
+Regulation Chase Win % =
+DIVIDE(
+    CALCULATE(SUM(vw_bi_matches[chaser_won_reg]), vw_bi_matches[result_type] IN {"runs", "wickets"}),
+    [Decided Matches],
+    0
+) * 100
+
+// --- Venue KPIs (vw_bi_venue_analytics) ---
+Avg 1st Innings Score = AVERAGE(vw_bi_venue_analytics[avg_inn1_score])
+Avg 2nd Innings Score = AVERAGE(vw_bi_venue_analytics[avg_inn2_score])
+Avg Spin Wicket Share % = AVERAGE(vw_bi_venue_analytics[spin_wkt_share_pct])
+
+// --- Live ML Prediction Audit KPIs (vw_bi_prediction_audit) ---
+Total Predictions Logged = COUNTROWS(vw_bi_prediction_audit)
+
+Resolved Predictions =
+CALCULATE(
+    COUNTROWS(vw_bi_prediction_audit),
+    NOT ISBLANK(vw_bi_prediction_audit[actual_outcome])
+)
+
+Live Hit Rate % =
+VAR CorrectCnt =
+    CALCULATE(
+        COUNTROWS(vw_bi_prediction_audit),
+        vw_bi_prediction_audit[is_correct] = TRUE()
+    )
+RETURN
+    DIVIDE(CorrectCnt, [Resolved Predictions], BLANK()) * 100
+
+Live Brier Score = AVERAGE(vw_bi_prediction_audit[brier_error])
+Live 1st Inn MAE = AVERAGE(vw_bi_prediction_audit[score_abs_error])
+
+Latest Pre-Match T1 Win % =
+VAR LatestID =
+    CALCULATE(
+        MAX(vw_bi_prediction_audit[id]),
+        vw_bi_prediction_audit[stage] = "prematch"
+    )
+RETURN
+    CALCULATE(MAX(vw_bi_prediction_audit[team1_prob_pct]), vw_bi_prediction_audit[id] = LatestID)
+
+Latest Chase Win % =
+VAR LatestID =
+    CALCULATE(
+        MAX(vw_bi_prediction_audit[id]),
+        vw_bi_prediction_audit[stage] = "chase_live"
+    )
+RETURN
+    CALCULATE(MAX(vw_bi_prediction_audit[team1_prob_pct]), vw_bi_prediction_audit[id] = LatestID)
+
+// --- IPL 2027 Simulator KPIs (vw_bi_latest_2027_projection) ---
+Top Contender =
+CALCULATE(
+    FIRSTNONBLANK(vw_bi_latest_2027_projection[team_name], 1),
+    TOPN(1, vw_bi_latest_2027_projection, vw_bi_latest_2027_projection[title_pct], DESC)
+)
+
+Top Title Odds % = MAX(vw_bi_latest_2027_projection[title_pct])
+Avg Projected Wins = AVERAGE(vw_bi_latest_2027_projection[proj_wins])

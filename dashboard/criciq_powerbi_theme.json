@@ -1,0 +1,30 @@
+{
+  "name": "CricIQ v2 Dark Cricket",
+  "dataColors": [
+    "#10B981",
+    "#38BDF8",
+    "#F59E0B",
+    "#F43F5E",
+    "#A78BFA",
+    "#22D3EE",
+    "#FB923C",
+    "#84CC16"
+  ],
+  "background": "#0F172A",
+  "foreground": "#F8FAFC",
+  "tableAccent": "#10B981",
+  "textClasses": {
+    "callout": { "fontSize": 28, "fontFace": "Segoe UI Semibold", "color": "#F8FAFC" },
+    "title": { "fontSize": 14, "fontFace": "Segoe UI Semibold", "color": "#E2E8F0" },
+    "header": { "fontSize": 11, "fontFace": "Segoe UI Semibold", "color": "#94A3B8" },
+    "label": { "fontSize": 10, "fontFace": "Segoe UI", "color": "#CBD5E1" }
+  },
+  "visualStyles": {
+    "*": {
+      "*": {
+        "background": [{ "color": { "solid": { "color": "#1E293B" } }, "transparency": 0 }],
+        "border": [{ "show": true, "color": { "solid": { "color": "#334155" } }, "radius": 8 }]
+      }
+    }
+  }
+}

@@ -29,6 +29,13 @@ from src.analytics import (
     load_player_meta_map,
     load_venue_meta_map,
 )
+from src.bi_sync import (
+    auto_log_prediction,
+    ensure_bi_layer,
+    save_2027_simulation,
+    save_match_replay_wp,
+    sync_model_artifacts,
+)
 from src.config import (
     MODELS_DIR,
     canonical_venue,
@@ -42,7 +49,6 @@ from src.player_ratings import get_current_player_ratings_and_xis, summarize_xi
 from src.prediction_log import (
     compute_log_summary,
     load_prediction_log,
-    log_prediction,
     resolve_prediction,
 )
 from src.season_2027 import (
@@ -59,6 +65,14 @@ st.set_page_config(page_title="CricIQ v2 — Full-Lifecycle IPL Platform", page_
 @st.cache_resource
 def get_db_engine():
     return get_engine()
+
+
+@st.cache_resource
+def init_bi_layer():
+    eng = get_db_engine()
+    ensure_bi_layer(eng)
+    sync_model_artifacts(eng)
+    return True
 
 
 @st.cache_resource
@@ -272,6 +286,7 @@ def render_weather_strip(weather: dict | None):
 
 
 engine = get_db_engine()
+init_bi_layer()
 chase_model, prematch_model, innings1_model = load_models()
 metrics = load_model_metrics()
 (
@@ -546,11 +561,20 @@ with tab1:
             "toss_won_by_t1": [1.0 if toss_winner == team1 else -1.0],
             "t1_chases": [float(t1_chases_val)],
         })
+        pm_prob = float(prematch_model.predict_proba(pm_df)[0][1])
+        pm_drivers = explain_linear_prediction(prematch_model, pm_df, top_n=8)
+        pm_xi_diff = float(xi1_sum["xi_net"] - xi2_sum["xi_net"])
+        pm_dew = weather.get("dew_risk") if weather else None
+        pm_note = f"Toss: {toss_winner} ({toss_decision}) | XI Net Diff: {pm_xi_diff:+.2f}"
+        pm_id = auto_log_prediction(
+            engine, stage="prematch", team1=team1, team2=team2,
+            venue_name=pm_venue, model_name=pm_algo,
+            predicted_prob=pm_prob, context_note=pm_note,
+            xi_net_diff=pm_xi_diff, dew_risk=pm_dew, drivers_df=pm_drivers,
+        )
         st.session_state["last_pm"] = {
-            "team1": team1, "team2": team2, "venue": pm_venue,
-            "prob": float(prematch_model.predict_proba(pm_df)[0][1]),
-            "drivers": explain_linear_prediction(prematch_model, pm_df, top_n=8),
-            "note": f"Toss: {toss_winner} ({toss_decision}) | XI Net Diff: {xi1_sum['xi_net'] - xi2_sum['xi_net']:+.2f}",
+            "id": pm_id, "team1": team1, "team2": team2, "venue": pm_venue,
+            "prob": pm_prob, "drivers": pm_drivers, "note": pm_note,
         }
 
     if "last_pm" in st.session_state:
@@ -559,6 +583,7 @@ with tab1:
         st.progress(lp["prob"])
         st.subheader(f"{lp['team2']}: {(1 - lp['prob'])*100:.1f}%")
         st.progress(1 - lp["prob"])
+        st.success(f"✅ Auto-saved to PostgreSQL & Power BI (`vw_bi_prediction_audit` #{lp['id']})")
         st.caption(
             f"Model: {pm_algo} (Elo + Form + H2H + Canonical Venue + Playing XI Ratings) • "
             f"4-Yr Time-Split CV AUC: {pm_auc_lbl} | LogLoss: {pm_ll_lbl}"
@@ -566,13 +591,6 @@ with tab1:
         if len(lp["drivers"]) > 0:
             with st.expander("🧠 Why this prediction? (Exact Log-Odds Drivers)"):
                 st.dataframe(lp["drivers"], width="stretch", hide_index=True)
-        if st.button("📝 Log Pre-Match Prediction to Audit Trail", key="log_pm_btn"):
-            rid = log_prediction(
-                engine, stage="prematch", team1=lp["team1"], team2=lp["team2"],
-                venue_name=lp["venue"], model_name=pm_algo,
-                predicted_prob=lp["prob"], context_note=lp["note"],
-            )
-            st.success(f"Logged prediction #{rid} to `fact_prediction_log`.")
 
 # ==========================================================
 # TAB 2: 1ST INNINGS PAR SCORE & PLAYER PHASE EXPLORER
@@ -635,10 +653,18 @@ with tab2:
         proj_score = max(int(round(proj)), i1_score)
         diff_par = proj_score - v_par
 
+        i1_note = f"{i1_score}/{i1_wickets} @ {i1_ov}.{i1_ball} ov | L2O: {i1_l12_runs}/{i1_l12_wkts}"
+        i1_id = auto_log_prediction(
+            engine, stage="innings1", team1=i1_team, team2="",
+            venue_name=i1_venue, model_name=i1_meta.get("algorithm", "HistGradientBoostingRegressor"),
+            predicted_score=proj_score, context_note=i1_note,
+            current_score=int(i1_score), wickets_fallen=int(i1_wickets),
+            overs_bowled=float(f"{i1_ov}.{i1_ball}"), crr=float(curr_rr),
+        )
         st.session_state["last_i1"] = {
-            "team": i1_team, "venue": i1_venue, "score": proj_score,
+            "id": i1_id, "team": i1_team, "venue": i1_venue, "score": proj_score,
             "v_par": v_par, "curr_rr": curr_rr, "b_bowled": b_bowled,
-            "note": f"{i1_score}/{i1_wickets} @ {i1_ov}.{i1_ball} ov | L2O: {i1_l12_runs}/{i1_l12_wkts}",
+            "note": i1_note,
         }
 
     if "last_i1" in st.session_state:
@@ -649,18 +675,12 @@ with tab2:
         r2.metric(f"Expected Range (±{i1_band})", f"{max(0, li['score'] - i1_band)} – {li['score'] + i1_band}")
         r3.metric("Venue Avg 1st Inn", f"{li['v_par']:.1f}", delta=f"{li['score'] - li['v_par']:+.1f} vs Par")
         r4.metric("Current Run Rate", f"{li['curr_rr']:.2f}")
+        st.success(f"✅ Auto-saved to PostgreSQL & Power BI (`vw_bi_prediction_audit` #{li['id']})")
         if li["b_bowled"] < 18:
             st.caption(
                 f"Under 3 overs bowled: projection blends {(1 - li['b_bowled']/18.0)*100:.0f}% venue par "
                 f"with {li['b_bowled']/18.0*100:.0f}% ML model output."
             )
-        if st.button("📝 Log 1st Innings Projection", key="log_i1_btn"):
-            rid = log_prediction(
-                engine, stage="innings1", team1=li["team"], team2="",
-                venue_name=li["venue"], model_name=i1_meta.get("algorithm", "HistGradientBoostingRegressor"),
-                predicted_score=li["score"], context_note=li["note"],
-            )
-            st.success(f"Logged projection #{rid} to `fact_prediction_log`.")
 
     vext = get_venue_extras_profile(engine, i1_venue)
     if vext["matches"] > 0:
@@ -774,14 +794,17 @@ with tab3:
     st.progress(open_wp)
     st.subheader(f"{ib_def} (Defending): {(1 - open_wp)*100:.1f}%")
     st.progress(1 - open_wp)
-    if st.button("📝 Log Innings-Break Prediction", key="log_ib_btn"):
-        rid = log_prediction(
+    if st.button("📝 Save Innings-Break Forecast to PostgreSQL / Power BI", type="primary", width="stretch", key="log_ib_btn"):
+        rid = auto_log_prediction(
             engine, stage="innings_break", team1=ib_ch, team2=ib_def,
             venue_name=ib_venue, model_name=ch_meta.get("algorithm", "LogisticRegression"),
             predicted_prob=open_wp,
             context_note=f"Target {ib_target} | RRR {ib_rrr:.2f} | {diff['difficulty_label']}",
+            target_score=int(ib_target), current_score=0, wickets_fallen=0,
+            overs_bowled=0.0, crr=0.0, rrr=float(ib_rrr),
+            dew_risk=ib_weather.get("dew_risk") if ib_weather else None,
         )
-        st.success(f"Logged innings-break prediction #{rid} to `fact_prediction_log`.")
+        st.success(f"✅ Saved to PostgreSQL & Power BI (`vw_bi_prediction_audit` #{rid})")
 
     # Phase target blueprint for the chasing team
     pp_goal = int(round(ib_target * 0.28))
@@ -934,11 +957,21 @@ with tab4:
             win_prob = float(chase_model.predict_proba(input_df)[0][1])
             drivers = explain_linear_prediction(chase_model, input_df, top_n=8)
 
+        ch_note = f"Target {target} | {score}/{wickets} @ {ov_comp}.{bl_in_ov} ov | L2O: {ch_l12_runs}/{ch_l12_wkts}"
+        ch_id = auto_log_prediction(
+            engine, stage="chase_live", team1=batting_team, team2=bowling_team,
+            venue_name=venue, model_name=ch_meta.get("algorithm", "LogisticRegression"),
+            predicted_prob=win_prob, context_note=ch_note,
+            target_score=int(target), current_score=int(score),
+            wickets_fallen=int(wickets), overs_bowled=float(f"{ov_comp}.{bl_in_ov}"),
+            crr=float(crr), rrr=float(rrr),
+            dew_risk=weather_c.get("dew_risk") if weather_c else None,
+            drivers_df=drivers,
+        )
         st.session_state["last_ch"] = {
-            "batting": batting_team, "bowling": bowling_team, "venue": venue,
+            "id": ch_id, "batting": batting_team, "bowling": bowling_team, "venue": venue,
             "prob": win_prob, "runs_left": runs_left, "balls_left": balls_left,
-            "crr": crr, "rrr": rrr, "drivers": drivers,
-            "note": f"Target {target} | {score}/{wickets} @ {ov_comp}.{bl_in_ov} ov | L2O: {ch_l12_runs}/{ch_l12_wkts}",
+            "crr": crr, "rrr": rrr, "drivers": drivers, "note": ch_note,
         }
 
     if "last_ch" in st.session_state:
@@ -954,16 +987,10 @@ with tab4:
         st.progress(lc["prob"])
         st.subheader(f"{lc['bowling']}: {(1 - lc['prob'])*100:.1f}%")
         st.progress(1 - lc["prob"])
+        st.success(f"✅ Auto-saved to PostgreSQL & Power BI (`vw_bi_prediction_audit` #{lc['id']})")
         if len(lc["drivers"]) > 0:
             with st.expander("🧠 Why this chase probability? (Exact Log-Odds Drivers)"):
                 st.dataframe(lc["drivers"], width="stretch", hide_index=True)
-        if st.button("📝 Log Live Chase Prediction", key="log_ch_btn"):
-            rid = log_prediction(
-                engine, stage="chase_live", team1=lc["batting"], team2=lc["bowling"],
-                venue_name=lc["venue"], model_name=ch_meta.get("algorithm", "LogisticRegression"),
-                predicted_prob=lc["prob"], context_note=lc["note"],
-            )
-            st.success(f"Logged live chase prediction #{rid} to `fact_prediction_log`.")
 
 # ==========================================================
 # TAB 5: POST-MATCH REPLAY, WIN PROB CURVE & TURNING POINTS
@@ -1016,12 +1043,21 @@ with tab5:
             )
 
         if len(replay["wp_df"]) > 0:
+            sel_mid = int(m_sel["match_id"])
+            if st.session_state.get("last_saved_replay_mid") != sel_mid:
+                n_saved = save_match_replay_wp(engine, sel_mid, replay["wp_df"])
+                st.session_state["last_saved_replay_mid"] = sel_mid
+                st.session_state["last_saved_replay_cnt"] = n_saved
             chaser_name = scores.loc[2, "team"]
             st.markdown(f"#### 📈 2nd Innings Win Probability Curve ({chaser_name} Chasing)")
             chart_df = replay["wp_df"].set_index("over_ball")[["chaser_wp_pct"]].rename(
                 columns={"chaser_wp_pct": f"{chaser_name} Win %"}
             )
             st.line_chart(chart_df, height=260)
+            st.caption(
+                f"✅ Ball-by-ball curve synced to PostgreSQL & Power BI (`vw_bi_match_replay_wp`, "
+                f"{st.session_state.get('last_saved_replay_cnt', len(replay['wp_df']))} deliveries)."
+            )
 
         if len(replay["turning_points"]) > 0:
             st.markdown("#### 🔥 Top 3 Turning Points (Biggest Win-Probability Swings)")
@@ -1183,8 +1219,14 @@ with tab7:
     )
     sim_n = st.slider("Monte Carlo Season Simulations", min_value=500, max_value=3000, value=1000, step=500, key="sim_2027_n")
     sim_df = simulate_ipl_2027_season(strength_2027, prematch_model, matches_df, n_sims=sim_n, seed=2027)
+    sim_sig = (int(sim_n), tuple(sorted(what_if_out)))
+    if st.session_state.get("last_saved_sim_sig") != sim_sig:
+        run_id = save_2027_simulation(engine, sim_df, n_sims=sim_n, what_if_out=what_if_out)
+        st.session_state["last_saved_sim_sig"] = sim_sig
+        st.session_state["last_saved_sim_run_id"] = run_id
 
     st.markdown("#### 🏆 Projected IPL 2027 Standings & Title Probabilities (Best Available XI, Max 4 OS)")
+    st.success(f"✅ Simulation run #{st.session_state.get('last_saved_sim_run_id', '?')} auto-synced to PostgreSQL & Power BI (`vw_bi_latest_2027_projection`).")
     st.bar_chart(sim_df.set_index("team_name")["Title %"], height=260)
     st.dataframe(sim_df, width="stretch", hide_index=True)
 

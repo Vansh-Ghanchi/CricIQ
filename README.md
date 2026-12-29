@@ -31,7 +31,7 @@ All models use shared canonical venue names (`src/config.py`), official legal-ba
 | :--- | :--- | :--- | :--- | :--- |
 | **Live Chase Predictor v2** | `src/win_predictor_v2.pkl` | `LogisticRegression` | **77.29% Acc** \| **0.8695 AUC** \| **0.4808 LL** | **80.93% Acc** \| **0.8980 AUC** |
 | **1st Innings Par Score** | `src/innings1_predictor.pkl` | `HistGradientBoostingRegressor` | **16.23 MAE** \| **0.6070 R²** | **13.63 MAE** \| **0.6504 R²** |
-fix | **Pre-Match / Toss Predictor** | `src/prematch_predictor.pkl` | `LogisticRegression (diff+XI, alpha=80)` | **49.67% Acc** \| **0.5071 AUC** \| **0.6937 LL** | **0.5751 AUC** |
+| **Pre-Match / Toss Predictor** | `src/prematch_predictor.pkl` | `LogisticRegression (diff+XI, alpha=80)` | **49.67% Acc** \| **0.5071 AUC** \| **0.6937 LL** | **0.5751 AUC** |
 
 > *Honest Modeling Note:* Dropping raw one-hot team/venue names in favor of numeric Elo + form + H2H + canonical venue chase + past-only Playing XI ratings improved out-of-sample pre-match Time-Split AUC (`0.4595` → `0.5193`). Similarly, regularized `LogisticRegression` with momentum & partnership features outperformed `HistGradientBoostingClassifier` on both calibration (`0.4808` vs `0.5210` LogLoss) and ranking (`0.8695` vs `0.8494` AUC) for live chases.
 
@@ -124,3 +124,26 @@ Run `sql/02_analytics.sql` against `criciq_db` for regulation-innings-only, offi
 - Head-to-head matchup stats (V Kohli vs JJ Bumrah)
 - Phase-wise run rates (Powerplay / Middle / Death)
 - Canonical venue average 1st-innings scores (full innings only)
+
+---
+
+## 📈 Power BI Live Integration (`Streamlit ↔ PostgreSQL ↔ Power BI`)
+
+Because ML predictions cannot execute natively inside Power BI, every action in Streamlit **automatically persists its outputs to PostgreSQL (`criciq_db`)**:
+- **Tabs 1–4 (`Pre-Match`, `1st Innings`, `Innings Break`, `2nd Innings Chase`):** `auto_log_prediction()` writes probabilities, match state, `xi_net_diff`, `dew_risk`, and top SHAP/linear feature drivers into `fact_prediction_log` → exposed via `vw_bi_prediction_audit`.
+- **Tab 5 (`Post-Match Replay`):** `save_match_replay_wp()` saves ball-by-ball win probability curves into `fact_match_replay_wp` → exposed via `vw_bi_match_replay_wp`.
+- **Tab 7 (`IPL 2027 Hub`):** `save_2027_simulation()` stores each unique Monte Carlo projection run in `fact_ipl_2027_simulation` → exposed via `vw_bi_latest_2027_projection`.
+- **Model Metrics & Calibration:** `src/bi_sync.py` syncs `src/model_metrics.json` and `src/calibration_data.json` into `fact_model_metrics_bi` and `fact_calibration_bi`.
+
+### Ready-Made Assets
+- SQL views & sync tables: [`sql/04_powerbi_views.sql`](sql/04_powerbi_views.sql) (`9` DirectQuery views: `vw_bi_matches`, `vw_bi_venue_analytics`, `vw_bi_team_performance`, `vw_bi_player_phase_stats`, `vw_bi_prediction_audit`, `vw_bi_latest_2027_projection`, `vw_bi_squads_2027`, `vw_bi_global_t20_180d`, `vw_bi_match_replay_wp`)
+- Sync engine: [`src/bi_sync.py`](src/bi_sync.py)
+- Power BI setup guide: [`dashboard/POWERBI_GUIDE.md`](dashboard/POWERBI_GUIDE.md)
+- DAX measures pack: [`dashboard/criciq_powerbi_measures.dax`](dashboard/criciq_powerbi_measures.dax)
+- Custom dark theme: [`dashboard/criciq_powerbi_theme.json`](dashboard/criciq_powerbi_theme.json)
+- One-command launcher: [`scripts/start_criciq.ps1`](scripts/start_criciq.ps1)
+
+```powershell
+# Refreshes materialized views, syncs BI layer, and launches Streamlit on :8501
+.\scripts\start_criciq.ps1
+```

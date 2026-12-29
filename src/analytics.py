@@ -536,7 +536,11 @@ def get_match_replay(engine, all_matches: pd.DataFrame, match_id: int, chase_mod
         c["over_ball"] = c["over_num"].astype(str) + "." + c["ball_num"].astype(str)
         c["ball_seq"] = np.arange(1, len(c) + 1)
 
-        wp_df = c[["ball_seq", "over_num", "over_ball", "chaser_wp_pct", "delta_wp_pct", "current_score", "wickets_fallen"]].copy()
+        wp_df = c[[
+            "ball_seq", "innings", "over_num", "ball_num", "over_ball",
+            "batting_team", "batter", "bowler", "runs_total", "is_wicket",
+            "chaser_wp_pct", "delta_wp_pct", "current_score", "wickets_fallen",
+        ]].copy()
 
         tp = c.reindex(c["delta_wp_pct"].abs().sort_values(ascending=False).index).head(3)
         turning_points = pd.DataFrame({
