@@ -1212,6 +1212,10 @@ with tab5:
             st.markdown("#### 🔥 Top 3 Turning Points (Biggest Win-Probability Swings)")
             st.dataframe(replay["turning_points"], width="stretch", hide_index=True)
 
+        if len(replay.get("ball_log_df", [])) > 0:
+            with st.expander("📋 Full Ball-by-Ball Log (2nd Innings — Official 0.1–19.6 Notation)"):
+                st.dataframe(replay["ball_log_df"], width="stretch", hide_index=True)
+
         st.markdown("#### ⏱️ Phase-by-Phase Breakdown")
         st.dataframe(replay["phase_df"], width="stretch", hide_index=True)
 

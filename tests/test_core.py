@@ -9,6 +9,7 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from src.analytics import format_official_over_balls
 from src.config import MODELS_DIR, canonical_venue, infer_chasing_winner
 from src.explainability import explain_linear_prediction, get_global_coefficients
 from src.player_ratings import summarize_xi
@@ -138,6 +139,17 @@ class TestCricIQCore(unittest.TestCase):
         self.assertEqual(int(r["OS"]), 1)
         self.assertEqual(int(r["AR"]), 1)
         self.assertAlmostEqual(float(r["Purse Left (Cr)"]), 2.5)
+
+    def test_format_official_over_balls(self):
+        labels = format_official_over_balls(
+            pd.Series([0, 0, 0, 19, 19, 19, 19, 19, 19, 19, 19, 19]),
+            pd.Series([None, "wides", None, None, "wides", "wides", "noballs", None, None, None, None, None]),
+        )
+        self.assertEqual(
+            labels,
+            ["0.1", "0.2 (wd)", "0.2", "19.1", "19.2 (wd)", "19.2 (wd2)", "19.2 (nb3)", "19.2", "19.3", "19.4", "19.5", "19.6"],
+        )
+        self.assertEqual(len(labels), len(set(labels)))
 
 
 if __name__ == "__main__":

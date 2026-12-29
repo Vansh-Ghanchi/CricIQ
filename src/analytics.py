@@ -26,6 +26,42 @@ def _batter_ball_mask(extras_series: pd.Series) -> pd.Series:
     return ~s.str.contains("wides")
 
 
+def format_official_over_balls(
+    over_nums: pd.Series,
+    extras_types: pd.Series,
+) -> list[str]:
+    """Format official ICC/BCCI ball-by-ball notation (0.1–0.6, ..., 19.1–19.6; wides/no-balls annotated).
+
+    Assumes rows are already sorted chronologically by (over_num, ball_num).
+    Legal balls count 1..6 within each over (never shifting to 19.7 on a wide/no-ball).
+    Extras carry unique labels like '19.4 (wd)' or '19.4 (nb2)' so chart x-axes remain strictly unique.
+    """
+    labels: list[str] = []
+    legal_in_over: dict[int, int] = {}
+    extra_seq: dict[tuple[int, int], int] = {}
+
+    for ov_raw, et_raw in zip(over_nums, extras_types):
+        ov = int(ov_raw)
+        et = "" if pd.isna(et_raw) else str(et_raw).lower()
+        is_wide = "wides" in et
+        is_nb = "noballs" in et
+
+        cur_legal = legal_in_over.get(ov, 0)
+        if not is_wide and not is_nb:
+            cur_legal += 1
+            legal_in_over[ov] = cur_legal
+            labels.append(f"{ov}.{cur_legal}")
+        else:
+            attempt = cur_legal + 1
+            key = (ov, attempt)
+            cnt = extra_seq.get(key, 0) + 1
+            extra_seq[key] = cnt
+            tag = "nb" if is_nb else "wd"
+            suffix = tag if cnt == 1 else f"{tag}{cnt}"
+            labels.append(f"{ov}.{attempt} ({suffix})")
+    return labels
+
+
 def _bowler_runs_conceded(df: pd.DataFrame) -> pd.Series:
     ext_type = df["extras_type"].fillna("")
     deduct = np.where(
@@ -533,7 +569,7 @@ def get_match_replay(engine, all_matches: pd.DataFrame, match_id: int, chase_mod
         c["chaser_wp_pct"] = (probs * 100.0).round(1)
         prev_wp = np.concatenate([[probs[0] if len(probs) else 0.5], probs[:-1]])
         c["delta_wp_pct"] = ((probs - prev_wp) * 100.0).round(1)
-        c["over_ball"] = c["over_num"].astype(str) + "." + c["ball_num"].astype(str)
+        c["over_ball"] = format_official_over_balls(c["over_num"], c["extras_type"])
         c["ball_seq"] = np.arange(1, len(c) + 1)
 
         wp_df = c[[
@@ -541,6 +577,23 @@ def get_match_replay(engine, all_matches: pd.DataFrame, match_id: int, chase_mod
             "batting_team", "batter", "bowler", "runs_total", "is_wicket",
             "chaser_wp_pct", "delta_wp_pct", "current_score", "wickets_fallen",
         ]].copy()
+
+        ball_log_df = pd.DataFrame({
+            "Seq": c["ball_seq"],
+            "Over.Ball": c["over_ball"],
+            "Batter": c["batter"],
+            "Bowler": c["bowler"],
+            "Runs": c["runs_total"],
+            "Extra": c["extras_type"].fillna(""),
+            "Event": np.where(
+                c["is_wicket"] == 1,
+                "WICKET (" + c["wicket_kind"].fillna("") + ")",
+                np.where(c["runs_total"] == 0, "Dot", c["runs_total"].astype(str) + " run(s)"),
+            ),
+            "Score": c["current_score"].astype(str) + "/" + c["wickets_fallen"].astype(str),
+            "Win %": c["chaser_wp_pct"].astype(str) + "%",
+            "Δ Win %": c["delta_wp_pct"].map(lambda x: f"{x:+.1f}%"),
+        })
 
         tp = c.reindex(c["delta_wp_pct"].abs().sort_values(ascending=False).index).head(3)
         turning_points = pd.DataFrame({
@@ -587,6 +640,7 @@ def get_match_replay(engine, all_matches: pd.DataFrame, match_id: int, chase_mod
         "top_batters": top_batters,
         "top_bowlers": top_bowlers,
         "wp_df": wp_df,
+        "ball_log_df": ball_log_df if "ball_log_df" in locals() else pd.DataFrame(),
         "turning_points": turning_points,
         "best_over": best_over,
         "dismissal_df": dismissal_df,

@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS fact_match_replay_wp (
     innings INT NOT NULL,
     over_num INT NOT NULL,
     ball_num INT NOT NULL,
-    over_ball VARCHAR(10) NOT NULL,
+    over_ball VARCHAR(20) NOT NULL,
     batting_team VARCHAR(100),
     batter VARCHAR(100),
     bowler VARCHAR(100),
