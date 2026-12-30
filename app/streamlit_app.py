@@ -1473,9 +1473,12 @@ with tab6:
                 key="res_actual",
             )
             if st.button("Save Outcome", key="res_save_btn") and actual_txt.strip():
-                resolve_prediction(engine, opts[pick], actual_txt.strip())
-                st.success("Outcome saved and scored!")
-                st.rerun()
+                try:
+                    resolve_prediction(engine, opts[pick], actual_txt.strip())
+                    st.success("Outcome saved and scored!")
+                    st.rerun()
+                except ValueError as exc:
+                    st.error(str(exc))
 
     st.markdown("#### 📋 Recent Logged Predictions")
     if len(log_df) > 0:

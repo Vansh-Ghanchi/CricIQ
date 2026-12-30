@@ -55,9 +55,9 @@ class TestCricIQCore(unittest.TestCase):
         empty = compute_log_summary(pd.DataFrame())
         self.assertEqual(empty["total"], 0)
         df = pd.DataFrame([
-            {"team1": "RCB", "predicted_prob": 0.8, "predicted_score": None, "actual_outcome": "RCB", "is_correct": True},
-            {"team1": "MI", "predicted_prob": 0.6, "predicted_score": None, "actual_outcome": "CSK", "is_correct": False},
-            {"team1": "GT", "predicted_prob": None, "predicted_score": 180.0, "actual_outcome": "190", "is_correct": True},
+            {"team1": "RCB", "team2": "CSK", "predicted_prob": 0.8, "predicted_score": None, "actual_outcome": "RCB", "is_correct": True},
+            {"team1": "MI", "team2": "CSK", "predicted_prob": 0.6, "predicted_score": None, "actual_outcome": "CSK", "is_correct": False},
+            {"team1": "GT", "team2": "", "predicted_prob": None, "predicted_score": 180.0, "actual_outcome": "190", "is_correct": True},
         ])
         s = compute_log_summary(df)
         self.assertEqual(s["total"], 3)

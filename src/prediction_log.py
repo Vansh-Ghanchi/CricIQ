@@ -85,27 +85,44 @@ def load_prediction_log(engine, limit: int = 200) -> pd.DataFrame:
 
 
 def resolve_prediction(engine, log_id: int, actual_outcome: str) -> None:
-    """Resolve a logged prediction and compute correctness automatically."""
+    """Resolve a logged prediction with strict domain validation and auto-scoring."""
+    cleaned = str(actual_outcome).strip()
+    if not cleaned:
+        raise ValueError("Actual outcome cannot be empty.")
+
     with engine.begin() as conn:
         row = conn.execute(
-            text("SELECT stage, team1, predicted_prob, predicted_score FROM fact_prediction_log WHERE id = :id"),
+            text("SELECT stage, team1, team2, predicted_prob, predicted_score FROM fact_prediction_log WHERE id = :id"),
             {"id": int(log_id)},
         ).mappings().first()
         if not row:
-            return
+            raise ValueError(f"Prediction log #{log_id} not found.")
 
         is_correct = None
         if row["predicted_prob"] is not None:
+            t1 = str(row["team1"] or "").strip()
+            t2 = str(row["team2"] or "").strip()
+            valid_teams = {t.lower(): t for t in (t1, t2) if t}
+            if cleaned.lower() not in valid_teams:
+                raise ValueError(
+                    f"Invalid winner '{cleaned}' for {t1} vs {t2}. Enter exactly '{t1}' or '{t2}'."
+                )
+            cleaned = valid_teams[cleaned.lower()]
             prob = float(row["predicted_prob"])
             picked_t1 = prob >= 0.5
-            actual_t1 = str(actual_outcome).strip() == str(row["team1"]).strip()
+            actual_t1 = cleaned == t1
             is_correct = bool(picked_t1 == actual_t1)
         elif row["predicted_score"] is not None:
             try:
-                actual_val = float(actual_outcome)
-                is_correct = bool(abs(actual_val - float(row["predicted_score"])) <= 16.0)
-            except ValueError:
-                is_correct = None
+                actual_val = float(cleaned)
+            except ValueError as exc:
+                raise ValueError(
+                    f"1st-innings prediction requires a numeric final score (got '{cleaned}')."
+                ) from exc
+            if not (0 <= actual_val <= 350):
+                raise ValueError(f"Final T20 score must be between 0 and 350 (got {actual_val}).")
+            cleaned = str(int(actual_val)) if actual_val.is_integer() else f"{actual_val:.1f}"
+            is_correct = bool(abs(actual_val - float(row["predicted_score"])) <= 16.0)
 
         conn.execute(
             text("""
@@ -113,7 +130,7 @@ def resolve_prediction(engine, log_id: int, actual_outcome: str) -> None:
                 SET actual_outcome = :actual, is_correct = :ok
                 WHERE id = :id
             """),
-            {"actual": str(actual_outcome)[:60], "ok": is_correct, "id": int(log_id)},
+            {"actual": cleaned[:60], "ok": is_correct, "id": int(log_id)},
         )
 
 
@@ -126,6 +143,12 @@ def compute_log_summary(df: pd.DataFrame) -> dict:
         hit_rate = round(float(resolved["is_correct"].dropna().mean() * 100.0), 1)
 
     prob_res = resolved[resolved["predicted_prob"].notna()].copy()
+    if len(prob_res) > 0 and "team2" in prob_res.columns:
+        valid_winner = (
+            (prob_res["actual_outcome"].astype(str) == prob_res["team1"].astype(str))
+            | (prob_res["actual_outcome"].astype(str) == prob_res["team2"].astype(str))
+        )
+        prob_res = prob_res[valid_winner]
     brier = None
     if len(prob_res) > 0:
         y = (prob_res["actual_outcome"].astype(str) == prob_res["team1"].astype(str)).astype(float)
