@@ -69,15 +69,20 @@ def sync_model_artifacts(engine) -> None:
     if cal_path.is_file():
         cal = json.loads(cal_path.read_text(encoding="utf-8"))
         with engine.begin() as conn:
-            conn.execute(text("TRUNCATE TABLE fact_calibration_bi;"))
+            conn.execute(text("SELECT pg_advisory_xact_lock(2027002)"))
             for key, payload in cal.items():
                 preds = payload.get("predicted", [])
                 acts = payload.get("actual", [])
                 n_samples = int(payload.get("n_samples", 0))
                 for idx, (p, a) in enumerate(zip(preds, acts)):
                     conn.execute(text("""
-                        INSERT INTO fact_calibration_bi (model_key, bin_idx, predicted_pct, actual_pct, n_samples)
-                        VALUES (:k, :i, :p, :a, :n)
+                        INSERT INTO fact_calibration_bi (model_key, bin_idx, predicted_pct, actual_pct, n_samples, updated_at)
+                        VALUES (:k, :i, :p, :a, :n, NOW())
+                        ON CONFLICT (model_key, bin_idx) DO UPDATE SET
+                            predicted_pct = EXCLUDED.predicted_pct,
+                            actual_pct = EXCLUDED.actual_pct,
+                            n_samples = EXCLUDED.n_samples,
+                            updated_at = NOW();
                     """), {
                         "k": key, "i": idx,
                         "p": round(float(p) * 100.0, 1),
@@ -158,6 +163,7 @@ def save_2027_simulation(engine, sim_df: pd.DataFrame, n_sims: int, what_if_out:
     """Persist Monte Carlo IPL 2027 standings snapshot into fact_ipl_2027_simulation."""
     out_note = ", ".join(sorted(what_if_out)) if what_if_out else ""
     with engine.begin() as conn:
+        conn.execute(text("SELECT pg_advisory_xact_lock(2027001)"))
         next_id = int(conn.execute(text("SELECT COALESCE(MAX(sim_run_id), 0) + 1 FROM fact_ipl_2027_simulation")).scalar_one())
         for _, r in sim_df.iterrows():
             conn.execute(text("""
@@ -210,19 +216,38 @@ def save_match_replay_wp(engine, match_id: int, wp_detail_df: pd.DataFrame) -> i
             "chaser_wp_pct": float(r["chaser_wp_pct"]),
             "delta_wp_pct": float(r["delta_wp_pct"]),
         })
+    max_seq = max(r["ball_seq"] for r in rows)
     with engine.begin() as conn:
-        conn.execute(text("DELETE FROM fact_match_replay_wp WHERE match_id = :mid"), {"mid": int(match_id)})
         conn.execute(text("""
             INSERT INTO fact_match_replay_wp (
                 match_id, ball_seq, innings, over_num, ball_num, over_ball,
                 batting_team, batter, bowler, runs_total, is_wicket,
-                current_score, wickets_fallen, chaser_wp_pct, delta_wp_pct
+                current_score, wickets_fallen, chaser_wp_pct, delta_wp_pct, saved_at
             ) VALUES (
                 :match_id, :ball_seq, :innings, :over_num, :ball_num, :over_ball,
                 :batting_team, :batter, :bowler, :runs_total, :is_wicket,
-                :current_score, :wickets_fallen, :chaser_wp_pct, :delta_wp_pct
+                :current_score, :wickets_fallen, :chaser_wp_pct, :delta_wp_pct, NOW()
             )
+            ON CONFLICT (match_id, ball_seq) DO UPDATE SET
+                innings = EXCLUDED.innings,
+                over_num = EXCLUDED.over_num,
+                ball_num = EXCLUDED.ball_num,
+                over_ball = EXCLUDED.over_ball,
+                batting_team = EXCLUDED.batting_team,
+                batter = EXCLUDED.batter,
+                bowler = EXCLUDED.bowler,
+                runs_total = EXCLUDED.runs_total,
+                is_wicket = EXCLUDED.is_wicket,
+                current_score = EXCLUDED.current_score,
+                wickets_fallen = EXCLUDED.wickets_fallen,
+                chaser_wp_pct = EXCLUDED.chaser_wp_pct,
+                delta_wp_pct = EXCLUDED.delta_wp_pct,
+                saved_at = NOW();
         """), rows)
+        conn.execute(
+            text("DELETE FROM fact_match_replay_wp WHERE match_id = :mid AND ball_seq > :max_seq"),
+            {"mid": int(match_id), "max_seq": int(max_seq)},
+        )
     return len(rows)
 
 

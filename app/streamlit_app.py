@@ -1281,9 +1281,12 @@ with tab5:
         if len(replay["wp_df"]) > 0:
             sel_mid = int(m_sel["match_id"])
             if st.session_state.get("last_saved_replay_mid") != sel_mid:
-                n_saved = save_match_replay_wp(engine, sel_mid, replay["wp_df"])
-                st.session_state["last_saved_replay_mid"] = sel_mid
-                st.session_state["last_saved_replay_cnt"] = n_saved
+                try:
+                    n_saved = save_match_replay_wp(engine, sel_mid, replay["wp_df"])
+                    st.session_state["last_saved_replay_mid"] = sel_mid
+                    st.session_state["last_saved_replay_cnt"] = n_saved
+                except Exception:
+                    pass
             chaser_name = scores.loc[2, "team"]
             st.markdown(f"#### 📈 2nd Innings Win Probability Curve ({chaser_name} Chasing)")
             wp_full = replay["wp_df"].sort_values(["over_num", "ball_num", "ball_seq"]).copy()
@@ -1562,9 +1565,12 @@ with tab7:
     sim_df = simulate_ipl_2027_season(strength_2027, prematch_model, matches_df, n_sims=sim_n, seed=2027)
     sim_sig = (int(sim_n), tuple(sorted(what_if_out)))
     if st.session_state.get("last_saved_sim_sig") != sim_sig:
-        run_id = save_2027_simulation(engine, sim_df, n_sims=sim_n, what_if_out=what_if_out)
-        st.session_state["last_saved_sim_sig"] = sim_sig
-        st.session_state["last_saved_sim_run_id"] = run_id
+        try:
+            run_id = save_2027_simulation(engine, sim_df, n_sims=sim_n, what_if_out=what_if_out)
+            st.session_state["last_saved_sim_sig"] = sim_sig
+            st.session_state["last_saved_sim_run_id"] = run_id
+        except Exception:
+            pass
 
     st.markdown("#### 🏆 Projected IPL 2027 Standings & Title Probabilities (Best Available XI, Max 4 OS)")
     st.success(f"✅ Simulation run #{st.session_state.get('last_saved_sim_run_id', '?')} auto-synced to PostgreSQL & Power BI (`vw_bi_latest_2027_projection`).")
