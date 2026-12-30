@@ -252,7 +252,13 @@ SELECT
     ps.sixes,
     CASE WHEN ps.role_type = 'batting' AND ps.balls > 0 THEN ROUND(ps.runs::NUMERIC * 100.0 / ps.balls, 1) ELSE NULL END AS strike_rate,
     CASE WHEN ps.role_type = 'bowling' AND ps.balls > 0 THEN ROUND(ps.runs::NUMERIC * 6.0 / ps.balls, 2) ELSE NULL END AS economy,
-    CASE WHEN ps.balls > 0 THEN ROUND(ps.dots::NUMERIC * 100.0 / ps.balls, 1) ELSE NULL END AS dot_pct
+    CASE WHEN ps.balls > 0 THEN ROUND(ps.dots::NUMERIC * 100.0 / ps.balls, 1) ELSE NULL END AS dot_pct,
+    CASE ps.phase
+        WHEN 'Powerplay (1-6)' THEN 1
+        WHEN 'Middle (7-15)' THEN 2
+        WHEN 'Death (16-20)' THEN 3
+        ELSE 99
+    END AS phase_order
 FROM mv_player_phase_stats ps
 LEFT JOIN dim_player_meta pm ON ps.player_name = pm.player_name;
 
