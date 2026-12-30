@@ -148,11 +148,15 @@ WITH match_res AS (
 inn_avgs AS (
     SELECT
         venue_name,
-        ROUND(AVG(runs) FILTER (WHERE innings = 1), 1) AS avg_inn1_score,
-        ROUND(AVG(runs) FILTER (WHERE innings = 2), 1) AS avg_inn2_score,
-        ROUND(AVG(pp_runs) FILTER (WHERE innings = 1), 1) AS avg_inn1_pp,
-        ROUND(AVG(mid_runs) FILTER (WHERE innings = 1), 1) AS avg_inn1_mid,
-        ROUND(AVG(death_runs) FILTER (WHERE innings = 1), 1) AS avg_inn1_death
+        ROUND(AVG(runs) FILTER (WHERE innings = 1 AND legal_balls >= 114), 1) AS avg_inn1_score,
+        ROUND(AVG(runs) FILTER (WHERE innings = 2 AND legal_balls >= 114), 1) AS avg_inn2_score,
+        ROUND(AVG(pp_runs) FILTER (WHERE innings = 1 AND legal_balls >= 114), 1) AS avg_inn1_pp,
+        ROUND(AVG(mid_runs) FILTER (WHERE innings = 1 AND legal_balls >= 114), 1) AS avg_inn1_mid,
+        ROUND(AVG(death_runs) FILTER (WHERE innings = 1 AND legal_balls >= 114), 1) AS avg_inn1_death,
+        COALESCE(SUM(runs) FILTER (WHERE innings = 1 AND legal_balls >= 114), 0) AS inn1_runs_sum,
+        COUNT(*) FILTER (WHERE innings = 1 AND legal_balls >= 114) AS inn1_count,
+        COALESCE(SUM(runs) FILTER (WHERE innings = 2 AND legal_balls >= 114), 0) AS inn2_runs_sum,
+        COUNT(*) FILTER (WHERE innings = 2 AND legal_balls >= 114) AS inn2_count
     FROM mv_innings_summary
     GROUP BY venue_name
 ),
@@ -197,7 +201,11 @@ SELECT
     ia.avg_inn1_death,
     COALESCE(ps.pace_wkts, 0) AS pace_wkts,
     COALESCE(ps.spin_wkts, 0) AS spin_wkts,
-    ROUND(COALESCE(ps.spin_wkts, 0)::NUMERIC * 100.0 / NULLIF(COALESCE(ps.pace_wkts, 0) + COALESCE(ps.spin_wkts, 0), 0), 1) AS spin_wkt_share_pct
+    ROUND(COALESCE(ps.spin_wkts, 0)::NUMERIC * 100.0 / NULLIF(COALESCE(ps.pace_wkts, 0) + COALESCE(ps.spin_wkts, 0), 0), 1) AS spin_wkt_share_pct,
+    COALESCE(ia.inn1_runs_sum, 0) AS inn1_runs_sum,
+    COALESCE(ia.inn1_count, 0) AS inn1_count,
+    COALESCE(ia.inn2_runs_sum, 0) AS inn2_runs_sum,
+    COALESCE(ia.inn2_count, 0) AS inn2_count
 FROM match_res mr
 LEFT JOIN dim_venue_meta vm ON mr.venue_name = vm.canonical_venue
 LEFT JOIN inn_avgs ia ON mr.venue_name = ia.venue_name
@@ -360,7 +368,24 @@ FROM fact_match_replay_wp wp
 JOIN vw_bi_matches m ON wp.match_id = m.match_id;
 
 -- 5j. Venue Era Shift Materialized View & DirectQuery View (Pre-Impact Sub 2008-2022 vs Impact-Sub Era 2023-2026)
--- Materialized to avoid scanning 295K+ fact_delivery rows on every Power BI DirectQuery filter (~550ms -> ~1ms).
+-- Materialized to avoid scanning 295K+ fact_delivery rows on every Power BI DirectQuery filter (~550ms -> ~4ms).
+-- Includes inn1_runs_sum & inn1_count so Power BI computes TRUE match-weighted era averages (no Simpson's Paradox).
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND c.relname = 'mv_venue_era_split' AND c.relkind = 'm'
+    ) AND NOT EXISTS (
+        SELECT 1 FROM pg_attribute a
+        JOIN pg_class c ON a.attrelid = c.oid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND c.relname = 'mv_venue_era_split' AND a.attname = 'inn1_runs_sum'
+    ) THEN
+        DROP VIEW IF EXISTS vw_bi_venue_era_split;
+        DROP MATERIALIZED VIEW mv_venue_era_split;
+    END IF;
+END $$;
+
 CREATE MATERIALIZED VIEW IF NOT EXISTS mv_venue_era_split AS
 WITH inn_stats AS (
     SELECT
@@ -397,7 +422,9 @@ SELECT
         1
     ) AS chase_win_pct,
     ROUND(100.0 * SUM(boundaries) / NULLIF(SUM(legal_balls), 0), 1) AS boundary_pct,
-    ROUND(100.0 * SUM(dots) / NULLIF(SUM(legal_balls), 0), 1) AS dot_pct
+    ROUND(100.0 * SUM(dots) / NULLIF(SUM(legal_balls), 0), 1) AS dot_pct,
+    COALESCE(SUM(runs) FILTER (WHERE innings = 1 AND legal_balls >= 114), 0) AS inn1_runs_sum,
+    COUNT(*) FILTER (WHERE innings = 1 AND legal_balls >= 114) AS inn1_count
 FROM inn_stats
 GROUP BY venue_name, CASE WHEN season_yr >= 2023 THEN 'Impact-Sub Era (2023-26)' ELSE 'Pre-Impact Sub (2008-22)' END;
 
@@ -405,7 +432,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_mv_venue_era_split
     ON mv_venue_era_split(venue_name, era);
 
 CREATE OR REPLACE VIEW vw_bi_venue_era_split AS
-SELECT venue_name, era, matches, avg_inn1, chase_win_pct, boundary_pct, dot_pct
+SELECT venue_name, era, matches, avg_inn1, chase_win_pct, boundary_pct, dot_pct, inn1_runs_sum, inn1_count
 FROM mv_venue_era_split;
 
 -- 5k. IPL 2027 Squad Depth & Role Balance View

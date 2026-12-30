@@ -64,21 +64,35 @@ VAR LatestID =
 RETURN
     CALCULATE(MAX('public vw_bi_prediction_audit'[team1_prob_pct]), 'public vw_bi_prediction_audit'[id] = LatestID)
 
-// --- #12–#14: Venue KPIs ('public vw_bi_venue_analytics') ---
-Avg 1st Innings Score = AVERAGE('public vw_bi_venue_analytics'[avg_inn1_score])
-Avg 2nd Innings Score = AVERAGE('public vw_bi_venue_analytics'[avg_inn2_score])
-Avg Spin Wicket Share % = AVERAGE('public vw_bi_venue_analytics'[spin_wkt_share_pct])
+// --- #12–#14: Venue KPIs ('public vw_bi_venue_analytics', true match/wicket-weighted!) ---
+Avg 1st Innings Score =
+DIVIDE(
+    SUM('public vw_bi_venue_analytics'[inn1_runs_sum]),
+    SUM('public vw_bi_venue_analytics'[inn1_count])
+)
 
-// --- #15–#17: Venue Era Shift KPIs ('public vw_bi_venue_era_split') ---
+Avg 2nd Innings Score =
+DIVIDE(
+    SUM('public vw_bi_venue_analytics'[inn2_runs_sum]),
+    SUM('public vw_bi_venue_analytics'[inn2_count])
+)
+
+Avg Spin Wicket Share % =
+DIVIDE(
+    SUM('public vw_bi_venue_analytics'[spin_wkts]),
+    SUM('public vw_bi_venue_analytics'[pace_wkts]) + SUM('public vw_bi_venue_analytics'[spin_wkts])
+)
+
+// --- #15–#17: Venue Era Shift KPIs ('public vw_bi_venue_era_split', true match-weighted!) ---
 Avg 1st Inn (2008-22) =
 CALCULATE(
-    AVERAGE('public vw_bi_venue_era_split'[avg_inn1]),
+    DIVIDE(SUM('public vw_bi_venue_era_split'[inn1_runs_sum]), SUM('public vw_bi_venue_era_split'[inn1_count])),
     'public vw_bi_venue_era_split'[era] = "Pre-Impact Sub (2008-22)"
 )
 
 Avg 1st Inn (2023-26) =
 CALCULATE(
-    AVERAGE('public vw_bi_venue_era_split'[avg_inn1]),
+    DIVIDE(SUM('public vw_bi_venue_era_split'[inn1_runs_sum]), SUM('public vw_bi_venue_era_split'[inn1_count])),
     'public vw_bi_venue_era_split'[era] = "Impact-Sub Era (2023-26)"
 )
 
