@@ -186,7 +186,7 @@ PLAYER_META = [
 
 def main():
     engine = get_engine()
-    db_players = set(pd.read_sql("SELECT player_name FROM dim_player", engine)["player_name"].tolist())
+    db_players = set(pd.read_sql(text("SELECT player_name FROM dim_player"), engine)["player_name"].tolist())
 
     rows = []
     missing = []

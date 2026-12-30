@@ -522,7 +522,7 @@ def resolve_db_name(display_name: str, db_players: set[str]) -> str | None:
 
 def main():
     engine = get_engine()
-    db_players = set(pd.read_sql("SELECT player_name FROM dim_player", engine)["player_name"].tolist())
+    db_players = set(pd.read_sql(text("SELECT player_name FROM dim_player"), engine)["player_name"].tolist())
 
     rows = []
     mapped_count = 0

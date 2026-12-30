@@ -50,8 +50,8 @@ def _load_match_player_tables(engine):
         WHERE d.innings IN (1, 2)
     """), engine)
 
-    team_map = pd.read_sql("SELECT team_id, team_name FROM dim_team", engine).set_index("team_id")["team_name"].to_dict()
-    player_map = pd.read_sql("SELECT player_id, player_name FROM dim_player", engine).set_index("player_id")["player_name"].to_dict()
+    team_map = pd.read_sql(text("SELECT team_id, team_name FROM dim_team"), engine).set_index("team_id")["team_name"].to_dict()
+    player_map = pd.read_sql(text("SELECT player_id, player_name FROM dim_player"), engine).set_index("player_id")["player_name"].to_dict()
 
     deliv["bat_team"] = deliv["batting_team_id"].map(team_map)
     deliv["batter"] = deliv["batter_id"].map(player_map)

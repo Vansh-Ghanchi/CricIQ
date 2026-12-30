@@ -258,6 +258,7 @@ def sync_scouting_tables(engine, min_year: int = 2023, min_balls: int = 200) -> 
     era_label = f"{min_year}-2026"
     bat_df, bowl_df = compute_xruns_and_scouting(engine, min_year=min_year, min_balls=min_balls)
     with engine.begin() as conn:
+        conn.execute(text("SELECT pg_advisory_xact_lock(2027003)"))
         conn.execute(text("TRUNCATE TABLE fact_batting_scouting_bi;"))
         conn.execute(text("TRUNCATE TABLE fact_bowling_scouting_bi;"))
         if len(bat_df) > 0:

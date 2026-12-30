@@ -18,7 +18,7 @@ def apply_optimizations(engine) -> None:
 
 
 def refresh_materialized_views(engine) -> None:
-    mvs = ["mv_innings_summary", "mv_player_phase_stats", "mv_global_t20_180d"]
+    mvs = ["mv_innings_summary", "mv_player_phase_stats", "mv_global_t20_180d", "mv_venue_era_split"]
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
         for mv in mvs:
             t0 = time.perf_counter()
@@ -35,7 +35,7 @@ def vacuum_analyze(engine) -> None:
         "fact_ipl_2027_simulation", "fact_match_replay_wp",
         "fact_model_metrics_bi", "fact_calibration_bi",
         "fact_batting_scouting_bi", "fact_bowling_scouting_bi",
-        "mv_innings_summary", "mv_player_phase_stats", "mv_global_t20_180d",
+        "mv_innings_summary", "mv_player_phase_stats", "mv_global_t20_180d", "mv_venue_era_split",
     ]
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
         for t in tables:

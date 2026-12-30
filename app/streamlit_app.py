@@ -723,12 +723,16 @@ with tab1:
         pm_xi_diff = float(xi1_sum["xi_net"] - xi2_sum["xi_net"])
         pm_dew = weather.get("dew_risk") if weather else None
         pm_note = f"Toss: {toss_winner} ({toss_decision}) | XI Net Diff: {pm_xi_diff:+.2f}"
-        pm_id = auto_log_prediction(
-            engine, stage="prematch", team1=team1, team2=team2,
-            venue_name=pm_venue, model_name=pm_algo,
-            predicted_prob=pm_prob, context_note=pm_note,
-            xi_net_diff=pm_xi_diff, dew_risk=pm_dew, drivers_df=pm_drivers,
-        )
+        pm_id = None
+        try:
+            pm_id = auto_log_prediction(
+                engine, stage="prematch", team1=team1, team2=team2,
+                venue_name=pm_venue, model_name=pm_algo,
+                predicted_prob=pm_prob, context_note=pm_note,
+                xi_net_diff=pm_xi_diff, dew_risk=pm_dew, drivers_df=pm_drivers,
+            )
+        except Exception:
+            st.warning("Forecast computed, but database logging was temporarily unavailable.")
         st.session_state["last_pm"] = {
             "id": pm_id, "team1": team1, "team2": team2, "venue": pm_venue,
             "prob": pm_prob, "drivers": pm_drivers, "note": pm_note,
@@ -740,7 +744,8 @@ with tab1:
         st.progress(lp["prob"])
         st.subheader(f"{lp['team2']}: {(1 - lp['prob'])*100:.1f}%")
         st.progress(1 - lp["prob"])
-        st.success(f"✅ Auto-saved to PostgreSQL & Power BI (`vw_bi_prediction_audit` #{lp['id']})")
+        if lp["id"] is not None:
+            st.success(f"✅ Auto-saved to PostgreSQL & Power BI (`vw_bi_prediction_audit` #{lp['id']})")
         st.caption(
             f"Model: {pm_algo} (Elo + Form + H2H + Canonical Venue + Playing XI Ratings) • "
             f"4-Yr Time-Split CV AUC: {pm_auc_lbl} | LogLoss: {pm_ll_lbl}"
@@ -811,13 +816,17 @@ with tab2:
         diff_par = proj_score - v_par
 
         i1_note = f"{i1_score}/{i1_wickets} @ {i1_ov}.{i1_ball} ov | L2O: {i1_l12_runs}/{i1_l12_wkts}"
-        i1_id = auto_log_prediction(
-            engine, stage="innings1", team1=i1_team, team2="",
-            venue_name=i1_venue, model_name=i1_meta.get("algorithm", "HistGradientBoostingRegressor"),
-            predicted_score=proj_score, context_note=i1_note,
-            current_score=int(i1_score), wickets_fallen=int(i1_wickets),
-            overs_bowled=float(f"{i1_ov}.{i1_ball}"), crr=float(curr_rr),
-        )
+        i1_id = None
+        try:
+            i1_id = auto_log_prediction(
+                engine, stage="innings1", team1=i1_team, team2="",
+                venue_name=i1_venue, model_name=i1_meta.get("algorithm", "HistGradientBoostingRegressor"),
+                predicted_score=proj_score, context_note=i1_note,
+                current_score=int(i1_score), wickets_fallen=int(i1_wickets),
+                overs_bowled=float(f"{i1_ov}.{i1_ball}"), crr=float(curr_rr),
+            )
+        except Exception:
+            st.warning("Par score computed, but database logging was temporarily unavailable.")
         st.session_state["last_i1"] = {
             "id": i1_id, "team": i1_team, "venue": i1_venue, "score": proj_score,
             "v_par": v_par, "curr_rr": curr_rr, "b_bowled": b_bowled,
@@ -832,7 +841,8 @@ with tab2:
         r2.metric(f"Expected Range (±{i1_band})", f"{max(0, li['score'] - i1_band)} – {li['score'] + i1_band}")
         r3.metric("Venue Avg 1st Inn", f"{li['v_par']:.1f}", delta=f"{li['score'] - li['v_par']:+.1f} vs Par")
         r4.metric("Current Run Rate", f"{li['curr_rr']:.2f}")
-        st.success(f"✅ Auto-saved to PostgreSQL & Power BI (`vw_bi_prediction_audit` #{li['id']})")
+        if li["id"] is not None:
+            st.success(f"✅ Auto-saved to PostgreSQL & Power BI (`vw_bi_prediction_audit` #{li['id']})")
         if li["b_bowled"] < 18:
             st.caption(
                 f"Under 3 overs bowled: projection blends {(1 - li['b_bowled']/18.0)*100:.0f}% venue par "
@@ -974,16 +984,19 @@ with tab3:
     st.subheader(f"{ib_def} (Defending): {(1 - open_wp)*100:.1f}%")
     st.progress(1 - open_wp)
     if st.button("📝 Save Innings-Break Forecast to PostgreSQL / Power BI", type="primary", width="stretch", key="log_ib_btn"):
-        rid = auto_log_prediction(
-            engine, stage="innings_break", team1=ib_ch, team2=ib_def,
-            venue_name=ib_venue, model_name=ch_meta.get("algorithm", "LogisticRegression"),
-            predicted_prob=open_wp,
-            context_note=f"Target {ib_target} | RRR {ib_rrr:.2f} | {diff['difficulty_label']}",
-            target_score=int(ib_target), current_score=0, wickets_fallen=0,
-            overs_bowled=0.0, crr=0.0, rrr=float(ib_rrr),
-            dew_risk=ib_weather.get("dew_risk") if ib_weather else None,
-        )
-        st.success(f"✅ Saved to PostgreSQL & Power BI (`vw_bi_prediction_audit` #{rid})")
+        try:
+            rid = auto_log_prediction(
+                engine, stage="innings_break", team1=ib_ch, team2=ib_def,
+                venue_name=ib_venue, model_name=ch_meta.get("algorithm", "LogisticRegression"),
+                predicted_prob=open_wp,
+                context_note=f"Target {ib_target} | RRR {ib_rrr:.2f} | {diff['difficulty_label']}",
+                target_score=int(ib_target), current_score=0, wickets_fallen=0,
+                overs_bowled=0.0, crr=0.0, rrr=float(ib_rrr),
+                dew_risk=ib_weather.get("dew_risk") if ib_weather else None,
+            )
+            st.success(f"✅ Saved to PostgreSQL & Power BI (`vw_bi_prediction_audit` #{rid})")
+        except Exception:
+            st.warning("Could not save to PostgreSQL right now — please retry in a moment.")
 
     # Phase target blueprint for the chasing team
     pp_goal = int(round(ib_target * 0.28))
@@ -1194,16 +1207,20 @@ with tab4:
             drivers = explain_linear_prediction(chase_model, input_df, top_n=8)
 
         ch_note = f"Target {target} | {score}/{wickets} @ {ov_comp}.{bl_in_ov} ov | L2O: {ch_l12_runs}/{ch_l12_wkts}"
-        ch_id = auto_log_prediction(
-            engine, stage="chase_live", team1=batting_team, team2=bowling_team,
-            venue_name=venue, model_name=ch_meta.get("algorithm", "LogisticRegression"),
-            predicted_prob=win_prob, context_note=ch_note,
-            target_score=int(target), current_score=int(score),
-            wickets_fallen=int(wickets), overs_bowled=float(f"{ov_comp}.{bl_in_ov}"),
-            crr=float(crr), rrr=float(rrr),
-            dew_risk=weather_c.get("dew_risk") if weather_c else None,
-            drivers_df=drivers,
-        )
+        ch_id = None
+        try:
+            ch_id = auto_log_prediction(
+                engine, stage="chase_live", team1=batting_team, team2=bowling_team,
+                venue_name=venue, model_name=ch_meta.get("algorithm", "LogisticRegression"),
+                predicted_prob=win_prob, context_note=ch_note,
+                target_score=int(target), current_score=int(score),
+                wickets_fallen=int(wickets), overs_bowled=float(f"{ov_comp}.{bl_in_ov}"),
+                crr=float(crr), rrr=float(rrr),
+                dew_risk=weather_c.get("dew_risk") if weather_c else None,
+                drivers_df=drivers,
+            )
+        except Exception:
+            st.warning("Win probability computed, but database logging was temporarily unavailable.")
         st.session_state["last_ch"] = {
             "id": ch_id, "batting": batting_team, "bowling": bowling_team, "venue": venue,
             "prob": win_prob, "runs_left": runs_left, "balls_left": balls_left,
@@ -1223,7 +1240,8 @@ with tab4:
         st.progress(lc["prob"])
         st.subheader(f"{lc['bowling']}: {(1 - lc['prob'])*100:.1f}%")
         st.progress(1 - lc["prob"])
-        st.success(f"✅ Auto-saved to PostgreSQL & Power BI (`vw_bi_prediction_audit` #{lc['id']})")
+        if lc["id"] is not None:
+            st.success(f"✅ Auto-saved to PostgreSQL & Power BI (`vw_bi_prediction_audit` #{lc['id']})")
         if len(lc["drivers"]) > 0:
             with st.expander("🧠 Why this chase probability? (Exact Log-Odds Drivers)"):
                 st.dataframe(lc["drivers"], width="stretch", hide_index=True)
@@ -1573,7 +1591,11 @@ with tab7:
             pass
 
     st.markdown("#### 🏆 Projected IPL 2027 Standings & Title Probabilities (Best Available XI, Max 4 OS)")
-    st.success(f"✅ Simulation run #{st.session_state.get('last_saved_sim_run_id', '?')} auto-synced to PostgreSQL & Power BI (`vw_bi_latest_2027_projection`).")
+    saved_run_id = st.session_state.get("last_saved_sim_run_id")
+    if saved_run_id:
+        st.success(f"✅ Simulation run #{saved_run_id} auto-synced to PostgreSQL & Power BI (`vw_bi_latest_2027_projection`).")
+    else:
+        st.caption("Simulation ready (auto-sync to PostgreSQL temporarily unavailable).")
     st.bar_chart(sim_df.set_index("team_name")["Title %"], height=260)
     st.dataframe(sim_df, width="stretch", hide_index=True)
 

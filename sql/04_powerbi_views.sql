@@ -359,8 +359,9 @@ SELECT
 FROM fact_match_replay_wp wp
 JOIN vw_bi_matches m ON wp.match_id = m.match_id;
 
--- 5j. Venue Era Shift View (Pre-Impact Sub 2008-2022 vs Impact-Sub Era 2023-2026)
-CREATE OR REPLACE VIEW vw_bi_venue_era_split AS
+-- 5j. Venue Era Shift Materialized View & DirectQuery View (Pre-Impact Sub 2008-2022 vs Impact-Sub Era 2023-2026)
+-- Materialized to avoid scanning 295K+ fact_delivery rows on every Power BI DirectQuery filter (~550ms -> ~1ms).
+CREATE MATERIALIZED VIEW IF NOT EXISTS mv_venue_era_split AS
 WITH inn_stats AS (
     SELECT
         m.match_id,
@@ -399,6 +400,13 @@ SELECT
     ROUND(100.0 * SUM(dots) / NULLIF(SUM(legal_balls), 0), 1) AS dot_pct
 FROM inn_stats
 GROUP BY venue_name, CASE WHEN season_yr >= 2023 THEN 'Impact-Sub Era (2023-26)' ELSE 'Pre-Impact Sub (2008-22)' END;
+
+CREATE UNIQUE INDEX IF NOT EXISTS ux_mv_venue_era_split
+    ON mv_venue_era_split(venue_name, era);
+
+CREATE OR REPLACE VIEW vw_bi_venue_era_split AS
+SELECT venue_name, era, matches, avg_inn1, chase_win_pct, boundary_pct, dot_pct
+FROM mv_venue_era_split;
 
 -- 5k. IPL 2027 Squad Depth & Role Balance View
 CREATE OR REPLACE VIEW vw_bi_squad_depth_2027 AS

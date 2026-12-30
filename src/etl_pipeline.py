@@ -60,9 +60,9 @@ dim_venue.to_sql("dim_venue", engine, if_exists="append", index=False)
 dim_player.to_sql("dim_player", engine, if_exists="append", index=False)
 print("Dimensions loaded!")
 
-team_map = pd.read_sql("SELECT team_id, team_name FROM dim_team", engine).set_index("team_name")["team_id"].to_dict()
-venue_map = pd.read_sql("SELECT venue_id, venue_name FROM dim_venue", engine).set_index("venue_name")["venue_id"].to_dict()
-player_map = pd.read_sql("SELECT player_id, player_name FROM dim_player", engine).set_index("player_name")["player_id"].to_dict()
+team_map = pd.read_sql(text("SELECT team_id, team_name FROM dim_team"), engine).set_index("team_name")["team_id"].to_dict()
+venue_map = pd.read_sql(text("SELECT venue_id, venue_name FROM dim_venue"), engine).set_index("venue_name")["venue_id"].to_dict()
+player_map = pd.read_sql(text("SELECT player_id, player_name FROM dim_player"), engine).set_index("player_name")["player_id"].to_dict()
 
 # 5. Prepare & Load fact_match
 fact_match = pd.DataFrame({
