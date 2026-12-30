@@ -438,13 +438,13 @@ st.markdown("""
 
 tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8 = st.tabs([
     "1️⃣ Pre-Match & Toss",
-    f"2️⃣ 1st Innings ({i1_mae_lbl})",
+    "2️⃣ 1st Innings",
     "3️⃣ Innings Break",
-    f"4️⃣ 2nd Innings Chase ({ch_auc_lbl})",
-    "5️⃣ Post-Match Replay",
-    "6️⃣ Audit & Explainability",
+    "4️⃣ Live Chase",
+    "5️⃣ Match Replay",
+    "6️⃣ Audit & Explain",
     "7️⃣ IPL 2027 Hub",
-    "8️⃣ Scouting & xRuns Lab",
+    "8️⃣ Scouting Lab",
 ])
 
 # ==========================================================
@@ -758,7 +758,7 @@ with tab1:
 # TAB 2: 1ST INNINGS PAR SCORE & PLAYER PHASE EXPLORER
 # ==========================================================
 with tab2:
-    st.subheader("1st Innings Projected Final Score")
+    st.subheader(f"1st Innings Projected Final Score ({i1_mae_lbl})")
     ic_t, ic_v = st.columns(2)
     with ic_t:
         i1_team = st.selectbox("Batting Team (1st Innings)", teams, index=0, key="i1_bat")
@@ -1029,6 +1029,7 @@ with tab3:
 # TAB 4: 2ND INNINGS LIVE CHASE PREDICTOR & MATCHUP CARD
 # ==========================================================
 with tab4:
+    st.subheader(f"2nd Innings Live Chase Predictor ({ch_auc_lbl})")
     with st.expander("📡 Live Match Feed (Optional CricAPI)", expanded=False):
         if not get_api_key():
             st.caption("No `CRICAPI_KEY` set in `.env` — manual mode is active. Add a free key from cricapi.com to see live T20/IPL matches here.")
