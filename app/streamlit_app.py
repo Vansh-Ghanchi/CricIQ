@@ -77,7 +77,45 @@ from src.season_2027 import (
 )
 from src.weather_api import get_live_weather
 
-st.set_page_config(page_title="CricIQ v2 — Full-Lifecycle IPL Platform", page_icon="🏏", layout="wide")
+st.set_page_config(
+    page_title="CricIQ v2 — Full-Lifecycle IPL Platform",
+    page_icon="🏏",
+    layout="wide",
+    initial_sidebar_state="collapsed",
+)
+
+st.markdown("""
+<style>
+    .block-container { padding-top: 1.5rem; padding-bottom: 2rem; max-width: 1400px; }
+    [data-testid="stMetric"] {
+        background: #1E293B;
+        border: 1px solid #334155;
+        border-radius: 10px;
+        padding: 12px 14px;
+    }
+    [data-testid="stMetricValue"] { font-size: 1.45rem; font-weight: 700; color: #F8FAFC; }
+    [data-testid="stMetricLabel"] { color: #94A3B8; font-weight: 500; }
+    div[data-testid="stTabs"] button[role="tab"] {
+        font-weight: 600;
+        padding-top: 0.5rem;
+        padding-bottom: 0.5rem;
+    }
+    div[data-testid="stTabs"] button[aria-selected="true"] {
+        border-bottom-color: #10B981 !important;
+        color: #10B981 !important;
+    }
+    .criciq-hero {
+        background: linear-gradient(90deg, #1E293B 0%, #0F172A 100%);
+        border: 1px solid #334155;
+        border-left: 4px solid #10B981;
+        border-radius: 10px;
+        padding: 14px 20px;
+        margin-bottom: 12px;
+    }
+    .criciq-hero h1 { margin: 0; font-size: 1.75rem; color: #F8FAFC; letter-spacing: -0.02em; }
+    .criciq-hero p { margin: 4px 0 0 0; font-size: 0.88rem; color: #94A3B8; }
+</style>
+""", unsafe_allow_html=True)
 
 
 @st.cache_resource
@@ -88,9 +126,12 @@ def get_db_engine():
 @st.cache_resource
 def init_bi_layer():
     eng = get_db_engine()
-    ensure_bi_layer(eng)
-    sync_model_artifacts(eng)
-    return True
+    try:
+        ensure_bi_layer(eng)
+        sync_model_artifacts(eng)
+        return True
+    except Exception:
+        return False
 
 
 @st.cache_resource
@@ -388,8 +429,12 @@ pm_ll_lbl = f"{pm_meta['cv_time_logloss']:.4f}" if "cv_time_logloss" in pm_meta 
 i1_mae_lbl = f"{i1_mae:.2f} CV MAE" if "cv_time_mae" in i1_meta else (f"{i1_mae:.2f} MAE" if "mae" in i1_meta else "Par Score")
 ch_auc_lbl = f"{ch_meta['cv_time_roc_auc']:.4f} CV AUC" if "cv_time_roc_auc" in ch_meta else (f"{ch_meta['roc_auc']:.4f} AUC" if "roc_auc" in ch_meta else "Live Chase")
 
-st.title("🏏 CricIQ v2: Complete IPL Match Lifecycle Platform")
-st.caption("Pre-Match & Toss → 1st Innings → Innings Break → 2nd Innings Live Chase → Post-Match Replay → Audit & Explainability → IPL 2027 Hub → Scouting & xRuns Lab")
+st.markdown("""
+<div class="criciq-hero">
+  <h1>🏏 CricIQ v2: Complete IPL Match Intelligence Platform</h1>
+  <p>1,243 Matches (2008–2026) &bull; 295,732 Deliveries &bull; Official ICC/BCCI Rules &bull; PostgreSQL 19 &bull; Live Power BI DirectQuery (13 Views) &bull; IPL 2027 Auction Hub</p>
+</div>
+""", unsafe_allow_html=True)
 
 tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8 = st.tabs([
     "1️⃣ Pre-Match & Toss",
@@ -408,11 +453,15 @@ tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8 = st.tabs([
 with tab1:
     c_t1, c_t2, c_v = st.columns([1, 1, 1.3])
     with c_t1:
-        team1 = st.selectbox("Team 1", teams, index=0, key="pm_t1")
+        pm_t1_def = teams.index("Chennai Super Kings") if "Chennai Super Kings" in teams else 0
+        team1 = st.selectbox("Team 1", teams, index=pm_t1_def, key="pm_t1")
     with c_t2:
-        team2 = st.selectbox("Team 2", [t for t in teams if t != team1], index=0, key="pm_t2")
+        t2_opts = [t for t in teams if t != team1]
+        pm_t2_def = t2_opts.index("Mumbai Indians") if "Mumbai Indians" in t2_opts else 0
+        team2 = st.selectbox("Team 2", t2_opts, index=pm_t2_def, key="pm_t2")
     with c_v:
-        pm_venue = st.selectbox("Match Venue / Stadium", venues, key="pm_venue")
+        pm_v_def = venues.index("Wankhede Stadium") if "Wankhede Stadium" in venues else 0
+        pm_venue = st.selectbox("Match Venue / Stadium", venues, index=pm_v_def, key="pm_venue")
 
     # Expanded Live Weather & Dew Risk
     weather = fetch_weather(pm_venue)
@@ -847,11 +896,15 @@ with tab3:
     st.subheader("Innings Break — Target Analysis & Chase Strategy")
     ib1, ib2, ib3 = st.columns([1, 1, 1.3])
     with ib1:
-        ib_def = st.selectbox("Team Batting 1st (Defending)", teams, index=0, key="ib_def")
+        ib_d_def = teams.index("Chennai Super Kings") if "Chennai Super Kings" in teams else 0
+        ib_def = st.selectbox("Team Batting 1st (Defending)", teams, index=ib_d_def, key="ib_def")
     with ib2:
-        ib_ch = st.selectbox("Team Batting 2nd (Chasing)", [t for t in teams if t != ib_def], index=0, key="ib_ch")
+        ib_ch_opts = [t for t in teams if t != ib_def]
+        ib_c_def = ib_ch_opts.index("Mumbai Indians") if "Mumbai Indians" in ib_ch_opts else 0
+        ib_ch = st.selectbox("Team Batting 2nd (Chasing)", ib_ch_opts, index=ib_c_def, key="ib_ch")
     with ib3:
-        ib_venue = st.selectbox("Venue / Stadium", venues, key="ib_venue")
+        ib_v_def = venues.index("Wankhede Stadium") if "Wankhede Stadium" in venues else 0
+        ib_venue = st.selectbox("Venue / Stadium", venues, index=ib_v_def, key="ib_venue")
 
     ib_s1, ib_s2, ib_s3 = st.columns([1, 1, 1.2])
     with ib_s1:
@@ -976,11 +1029,15 @@ with tab4:
 
     col1, col2, col3_v = st.columns([1, 1, 1.3])
     with col1:
-        batting_team = st.selectbox("Batting Team (Chasing)", teams, index=0, key="chase_bat")
+        ch_b_def = teams.index("Chennai Super Kings") if "Chennai Super Kings" in teams else 0
+        batting_team = st.selectbox("Batting Team (Chasing)", teams, index=ch_b_def, key="chase_bat")
     with col2:
-        bowling_team = st.selectbox("Bowling Team (Defending)", [t for t in teams if t != batting_team], index=0, key="chase_bowl")
+        ch_bw_opts = [t for t in teams if t != batting_team]
+        ch_bw_def = ch_bw_opts.index("Mumbai Indians") if "Mumbai Indians" in ch_bw_opts else 0
+        bowling_team = st.selectbox("Bowling Team (Defending)", ch_bw_opts, index=ch_bw_def, key="chase_bowl")
     with col3_v:
-        venue = st.selectbox("Venue / Stadium", venues, key="chase_venue")
+        ch_v_def = venues.index("Wankhede Stadium") if "Wankhede Stadium" in venues else 0
+        venue = st.selectbox("Venue / Stadium", venues, index=ch_v_def, key="chase_venue")
 
     weather_c = fetch_weather(venue)
     recent_bat = matches_df[(matches_df["team1"] == batting_team) | (matches_df["team2"] == batting_team)].head(5)
@@ -1451,17 +1508,20 @@ with tab6:
     st.divider()
     st.markdown("#### 📈 Verified Validation Summary (`src/model_metrics.json`)")
     if metrics:
+        def _fmt_m(val, dec: int = 4) -> str:
+            return f"{float(val):.{dec}f}" if val is not None else "—"
+
         rows = []
         for k, v in metrics.items():
             rows.append({
                 "Model": k,
                 "Algorithm": v.get("algorithm", ""),
-                "4-Yr CV Acc": v.get("cv_time_accuracy", "—"),
-                "4-Yr CV AUC": v.get("cv_time_roc_auc", "—"),
-                "4-Yr CV LogLoss": v.get("cv_time_logloss", "—"),
-                "4-Yr CV Brier": v.get("cv_time_brier", "—"),
-                "4-Yr CV MAE": v.get("cv_time_mae", "—"),
-                "4-Yr CV R²": v.get("cv_time_r2", "—"),
+                "4-Yr CV Acc": _fmt_m(v.get("cv_time_accuracy"), 4),
+                "4-Yr CV AUC": _fmt_m(v.get("cv_time_roc_auc"), 4),
+                "4-Yr CV LogLoss": _fmt_m(v.get("cv_time_logloss"), 4),
+                "4-Yr CV Brier": _fmt_m(v.get("cv_time_brier"), 4),
+                "4-Yr CV MAE": _fmt_m(v.get("cv_time_mae"), 2),
+                "4-Yr CV R²": _fmt_m(v.get("cv_time_r2"), 4),
             })
         st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
     st.caption("Configure `CRICAPI_KEY` in `.env` (see `.env.example`) to enable optional live match feed in Tab 4.")
@@ -1631,7 +1691,7 @@ with tab8:
         if len(bw_view) > 0:
             bw_scatter = (
                 alt.Chart(bw_view)
-                .mark_circle(size=85, opacity=0.85)
+                .mark_point(filled=True, size=95, opacity=0.88)
                 .encode(
                     x=alt.X("Econ:Q", title="Economy Rate (lower = tighter)", scale=alt.Scale(zero=False)),
                     y=alt.Y("RSB / Ov:Q", title="Runs Saved vs Expected / Over (higher = better)"),
@@ -1737,15 +1797,22 @@ with tab8:
         )
         hm_text = (
             alt.Chart(hm_df)
-            .mark_text(fontSize=12, fontWeight="bold")
+            .mark_text(fontSize=13, fontWeight="bold")
             .encode(
                 x=alt.X("Bowling Type:N"),
                 y=alt.Y("Phase:N", sort=["Powerplay (1-6)", "Middle (7-15)", "Death (16-20)"]),
                 text="Label:N",
-                color=alt.Color("TextColor:N", scale=None, legend=None),
+                color=alt.condition(
+                    (alt.datum.SR < 110) | (alt.datum.SR > 172),
+                    alt.value("#FFFFFF"),
+                    alt.value("#0F172A"),
+                ),
             )
         )
-        st.altair_chart((hm_rect + hm_text).properties(height=240), width="stretch")
+        st.altair_chart(
+            (hm_rect + hm_text).properties(height=240).configure_axis(labelFontSize=12, titleFontSize=12),
+            width="stretch",
+        )
         st.dataframe(hm_df.drop(columns=["Label", "TextColor"]), width="stretch", hide_index=True)
     else:
         st.caption(f"No verified Pace/Spin deliveries faced by {hm_player} in **{hm_win[0]}**.")

@@ -7,3 +7,5 @@ venv/
 .DS_Store
 .vscode/
 data/raw/
+criciq_backup.sql
+*.dump

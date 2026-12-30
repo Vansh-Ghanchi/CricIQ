@@ -31,11 +31,26 @@ DEFAULT_DATABASE_URL = "postgresql+psycopg2://criciq_user:criciq_pass@localhost:
 
 
 def get_database_url() -> str:
-    return os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL)
+    env_url = os.getenv("DATABASE_URL", "").strip()
+    if env_url:
+        return env_url
+    try:
+        import streamlit as st
+        if "DATABASE_URL" in st.secrets:
+            return str(st.secrets["DATABASE_URL"]).strip()
+    except Exception:
+        pass
+    return DEFAULT_DATABASE_URL
 
 
 def get_engine():
-    return create_engine(get_database_url())
+    url = get_database_url()
+    # Normalize postgres:// URIs (used by some cloud providers) to SQLAlchemy psycopg2 dialect
+    if url.startswith("postgres://"):
+        url = "postgresql+psycopg2://" + url[len("postgres://"):]
+    elif url.startswith("postgresql://"):
+        url = "postgresql+psycopg2://" + url[len("postgresql://"):]
+    return create_engine(url, pool_pre_ping=True, pool_recycle=300)
 
 
 # Canonical mapping consolidating renamed/split IPL stadiums across ETL, ML, and UI

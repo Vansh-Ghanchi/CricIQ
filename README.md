@@ -16,6 +16,23 @@ flowchart LR
 
 ---
 
+## 📸 Live Application Showcase
+
+*Captured directly from the running dark-themed Streamlit application (`1440×920`, 2× HiDPI viewport — zero browser chrome).*
+
+| **1. Pre-Match & Toss Intelligence** | **2. 2nd Innings Live Chase & DLS** |
+| :---: | :---: |
+| ![Pre-Match & Toss Intelligence](docs/screenshots/01_prematch_toss.png) | ![2nd Innings Live Chase & DLS](docs/screenshots/02_chase_live_dls.png) |
+| **3. Ball-by-Ball Post-Match Replay (`0.1–19.6` + `wd`/`nb`)** | **4. Audit Log & Explainability** |
+| ![Ball-by-Ball Post-Match Replay](docs/screenshots/03_replay_ball_by_ball.png) | ![Audit Log & Explainability](docs/screenshots/04_audit_calibration.png) |
+| **5. IPL 2027 Hub & Monte Carlo Simulator** | **6. Scouting & xRuns Lab (`RAE`)** |
+| ![IPL 2027 Hub & Monte Carlo Simulator](docs/screenshots/05_ipl_2027_hub.png) | ![Scouting & xRuns Lab](docs/screenshots/06_scouting_xruns_lab.png) |
+
+**7. Tactical Phase × Bowling-Type Matchup Heatmap**
+![Phase × Bowling-Type Matchup Heatmap](docs/screenshots/07_matchup_heatmap.png)
+
+---
+
 ## ✨ Key Features
 
 - **1️⃣ Pre-Match, Toss & Venue Intelligence:**
@@ -138,6 +155,29 @@ python -m unittest discover -s tests -v
 
 ### Optional Live Score Feed
 Copy `.env.example` to `.env` and set `CRICAPI_KEY` (free tier at cricapi.com) to enable the live T20/IPL match panel in Tab 4. When unset, manual mode stays active cleanly.
+
+---
+
+## ☁️ Cloud Deployment (`Streamlit Community Cloud + Neon PostgreSQL`)
+
+CricIQ v2 is pre-configured for zero-change cloud deployment via [`.streamlit/config.toml`](.streamlit/config.toml) (dark slate/emerald theme, XSRF/CORS enabled, headless mode) and connection-resilient pooling in [`src/config.py`](src/config.py):
+
+1. **Provision Managed PostgreSQL (e.g., Neon / Supabase):**
+   Export your local `criciq_db` and import it into the cloud database (never commit dumps — `*.dump` and `criciq_backup.sql` are gitignored):
+   ```bash
+   pg_dump -Fc --no-owner --no-privileges -d criciq_db -f criciq_backup.sql
+   pg_restore --no-owner --no-privileges -d "$NEON_DATABASE_URL" criciq_backup.sql
+   ```
+2. **Deploy on Streamlit Community Cloud:**
+   - Connect `Vansh-Ghanchi/CricIQ`, branch `main`, main file path **`app/streamlit_app.py`**.
+   - Open **Advanced Settings → Secrets** and paste:
+     ```toml
+     DATABASE_URL = "postgresql://USER:PASSWORD@HOST/DBNAME?sslmode=require"
+     # Optional:
+     # CRICAPI_KEY = "your-cricapi-key"
+     ```
+   - `src/config.py` automatically checks `os.getenv("DATABASE_URL")` → `st.secrets["DATABASE_URL"]` → localhost fallback, normalizes `postgres://`/`postgresql://` to `postgresql+psycopg2://`, and enables `pool_pre_ping=True, pool_recycle=300` for serverless Postgres stability.
+   - `init_bi_layer()` safely tolerates restricted read-only cloud roles without crashing the app.
 
 ---
 

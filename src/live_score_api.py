@@ -10,7 +10,15 @@ _BASE_URL = "https://api.cricapi.com/v1"
 
 def get_api_key() -> str | None:
     key = os.getenv("CRICAPI_KEY", "").strip()
-    return key or None
+    if key:
+        return key
+    try:
+        import streamlit as st
+        if "CRICAPI_KEY" in st.secrets:
+            return str(st.secrets["CRICAPI_KEY"]).strip() or None
+    except Exception:
+        pass
+    return None
 
 
 def fetch_current_ipl_matches(timeout: int = 6) -> list[dict]:

@@ -5,4 +5,5 @@ joblib==1.6.0
 sqlalchemy==2.1.10
 psycopg2-binary==2.9.13
 streamlit==1.69.0
+altair==6.4.0
 requests==2.34.2
