@@ -761,30 +761,32 @@ with tab2:
     st.subheader(f"1st Innings Projected Final Score ({i1_mae_lbl})")
     ic_t, ic_v = st.columns(2)
     with ic_t:
-        i1_team = st.selectbox("Batting Team (1st Innings)", teams, index=0, key="i1_bat")
+        i1_t_def = teams.index("Chennai Super Kings") if "Chennai Super Kings" in teams else 0
+        i1_team = st.selectbox("Batting Team (1st Innings)", teams, index=i1_t_def, key="i1_bat")
     with ic_v:
-        i1_venue = st.selectbox("Venue / Stadium", venues, key="i1_venue")
+        i1_v_def = venues.index("Wankhede Stadium") if "Wankhede Stadium" in venues else 0
+        i1_venue = st.selectbox("Venue / Stadium", venues, index=i1_v_def, key="i1_venue")
 
     vs1_row = venue_stats_df[venue_stats_df["venue_name"] == i1_venue]
     v_par = float(vs1_row["avg_inn1_score"].iloc[0]) if len(vs1_row) > 0 and pd.notna(vs1_row["avg_inn1_score"].iloc[0]) else 165.0
 
     ic1, ic2, ic3, ic4 = st.columns(4)
     with ic1:
-        i1_score = st.number_input("Current Score", min_value=0, max_value=300, value=0, key="i1_score")
+        i1_score = st.number_input("Current Score", min_value=0, max_value=300, value=95, key="i1_score")
     with ic2:
-        i1_ov = st.number_input("Completed Overs (0–19)", min_value=0, max_value=19, value=0, step=1, key="i1_ov")
+        i1_ov = st.number_input("Completed Overs (0–19)", min_value=0, max_value=19, value=10, step=1, key="i1_ov")
     with ic3:
         i1_ball = st.number_input("Balls in Over (0–5)", min_value=0, max_value=5, value=0, step=1, key="i1_ball")
     with ic4:
-        i1_wickets = st.number_input("Wickets Fallen", min_value=0, max_value=9, value=0, key="i1_wkts")
+        i1_wickets = st.number_input("Wickets Fallen", min_value=0, max_value=9, value=2, key="i1_wkts")
 
     im1, im2, im3 = st.columns(3)
     with im1:
-        i1_l12_runs = st.number_input("Runs (Last 2 Ov)", min_value=0, max_value=72, value=min(int(i1_score), 16), key="i1_l12r")
+        i1_l12_runs = st.number_input("Runs (Last 2 Ov)", min_value=0, max_value=72, value=min(int(i1_score), 18), key="i1_l12r")
     with im2:
         i1_l12_wkts = st.number_input("Wickets (Last 2 Ov)", min_value=0, max_value=int(i1_wickets), value=0, key="i1_l12w")
     with im3:
-        i1_part = st.number_input("Current Partnership Runs", min_value=0, max_value=int(i1_score), value=min(int(i1_score), 20), key="i1_part")
+        i1_part = st.number_input("Current Partnership Runs", min_value=0, max_value=int(i1_score), value=min(int(i1_score), 32), key="i1_part")
 
     if st.button("Project Final Score", type="primary", width="stretch"):
         b_bowled = i1_ov * 6 + i1_ball
