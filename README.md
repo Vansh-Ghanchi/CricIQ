@@ -8,11 +8,11 @@ An end-to-end cricket analytics and machine learning platform built on a **Postg
 ```mermaid
 flowchart LR
     A["Cricsheet / CricLogs\n(2008–2026, 295,732 balls)"] --> B["Python ETL + Official\nT20 Rules & Aliasing"]
-    B --> C[("PostgreSQL 19\nStar Schema + 3 MVs\n19 Constraints")]
+    B --> C[("PostgreSQL 19 (Neon)\nStar Schema + 4 MVs\n19 Constraints")]
     C --> D["scikit-learn ML\nPre-Match | 1st Inn | Chase v2\n(4-Yr Time-Split CV)"]
-    D --> E["Streamlit 8-Tab App\n(Live Weather + Scouting Lab)"]
+    D --> E["Streamlit Cloud 8-Tab App\n(Live Weather + Scouting Lab)"]
     E -- "Auto-sync every\nprediction, replay & sim" --> C
-    C -- "13 DirectQuery\nvw_bi_* Views" --> F["Power BI Dashboard\n(Theme + DAX Pack)"]
+    C -- "13 DirectQuery\nvw_bi_* Views" --> F["Power BI Dashboard\n(7 Dark Pages + DAX Pack)"]
 ```
 
 ---
@@ -82,7 +82,7 @@ All models use shared canonical venue names (`src/config.py`), official legal-ba
 
 ## 🏗️ Architecture & Database Schema
 
-- **Database:** PostgreSQL 19 (`criciq_db`) — Normalized Star Schema (`fact_delivery`, `fact_match`, `fact_global_t20_form`, `fact_prediction_log`, `dim_team`, `dim_venue`, `dim_player`, `dim_squad_2027`, `dim_franchise_staff_2027`) with `CHECK`/`UNIQUE`/`FK` integrity constraints, partial covering `INCLUDE` indexes, and concurrent-refreshable materialized views (`mv_innings_summary`, `mv_player_phase_stats`, `mv_global_t20_180d`).
+- **Database:** PostgreSQL 19 (`criciq_db`, hosted live on **Neon Serverless Postgres**) — Normalized Star Schema (`fact_delivery`, `fact_match`, `fact_global_t20_form`, `fact_prediction_log`, `dim_team`, `dim_venue`, `dim_player`, `dim_squad_2027`, `dim_franchise_staff_2027`) with `CHECK`/`UNIQUE`/`FK` integrity constraints, partial covering `INCLUDE` indexes, and 4 concurrent-refreshable materialized views (`mv_innings_summary`, `mv_player_phase_stats`, `mv_global_t20_180d`, `mv_venue_era_split`).
 - **Config & Shared Helpers:** `src/config.py` (reads optional `.env` / `DATABASE_URL`, centralizes `VENUE_ALIAS_MAP`, model/data paths, and `model_metrics.json`).
 - **ML Pipeline:** `scikit-learn==1.10.0`, `pandas`, `numpy`, `joblib`, `sqlalchemy`.
 - **Frontend & Live Data:** `streamlit`, Open-Meteo Weather API.
@@ -200,6 +200,19 @@ Because ML predictions cannot execute natively inside Power BI, every action in 
 - **Tab 5 (`Post-Match Replay`):** `save_match_replay_wp()` saves ball-by-ball win probability curves into `fact_match_replay_wp` → exposed via `vw_bi_match_replay_wp`.
 - **Tab 7 (`IPL 2027 Hub`):** `save_2027_simulation()` stores each unique Monte Carlo projection run in `fact_ipl_2027_simulation` → exposed via `vw_bi_latest_2027_projection`.
 - **Model Metrics & Calibration:** `src/bi_sync.py` syncs `src/model_metrics.json` and `src/calibration_data.json` into `fact_model_metrics_bi` and `fact_calibration_bi`.
+
+### Power BI DirectQuery Showcase (7 Dark-Themed Pages)
+
+| **1. IPL Executive Overview** | **2. Live ML Prediction Audit Center** |
+| :---: | :---: |
+| ![IPL Executive Overview](docs/screenshots/powerbi/pbi_01_executive_overview.png) | ![Live ML Prediction Audit Center](docs/screenshots/powerbi/pbi_02_live_ml_predictions.png) |
+| **3. Venue, Pitch & Impact-Sub Era Shift** | **4. Scouting & Value Lab (`xRuns` / `RSB`)** |
+| ![Venue, Pitch & Impact-Sub Era Shift](docs/screenshots/powerbi/pbi_03_venue_era_shift.png) | ![Scouting & Value Lab](docs/screenshots/powerbi/pbi_04_scouting_value_lab.png) |
+| **5. Player Phase & Global T20 Form** | **6. Post-Match Win Probability Replay** |
+| ![Player Phase & Global T20 Form](docs/screenshots/powerbi/pbi_05_player_phase_global_t20.png) | ![Post-Match Win Probability Replay](docs/screenshots/powerbi/pbi_06_post_match_replay.png) |
+
+**7. IPL 2027 Hub & Model Calibration**
+![IPL 2027 Hub & Model Calibration](docs/screenshots/powerbi/pbi_07_ipl_2027_calibration.png)
 
 ### Ready-Made Assets
 - SQL views & sync tables: [`sql/04_powerbi_views.sql`](sql/04_powerbi_views.sql) (`13` DirectQuery views: `vw_bi_matches`, `vw_bi_venue_analytics`, `vw_bi_venue_era_split`, `vw_bi_team_performance`, `vw_bi_player_phase_stats`, `vw_bi_prediction_audit`, `vw_bi_latest_2027_projection`, `vw_bi_squads_2027`, `vw_bi_squad_depth_2027`, `vw_bi_batting_scouting`, `vw_bi_bowling_scouting`, `vw_bi_global_t20_180d`, `vw_bi_match_replay_wp`)
